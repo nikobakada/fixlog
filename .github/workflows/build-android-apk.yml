@@ -57,9 +57,10 @@ jobs:
 
       - name: Install Matching wasm-bindgen 0.2.130 Binary
         run: |
-          curl -sSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wb.tar.gz
-          tar -xzf /tmp/wb.tar.gz -C /tmp
-          find /tmp -name "wasm-bindgen" -type f -exec install -m 755 {} "$HOME/.cargo/bin/wasm-bindgen" \;
+          mkdir -p /tmp/wb_extract
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wb.tar.gz
+          tar -xzf /tmp/wb.tar.gz -C /tmp/wb_extract --strip-components=1
+          sudo install -m 755 /tmp/wb_extract/wasm-bindgen /usr/local/bin/wasm-bindgen
           wasm-bindgen --version
 
       - name: Generate App Icons & Compile Rust WASM Android UI
@@ -72,8 +73,9 @@ jobs:
       - name: Initialize Tauri v2 Android Project & Patch App Name + HTTP WebDAV
         working-directory: android-app/src-tauri
         run: |
-          tauri android init --ci
-          tauri icon icons/icon.png
+          tauri android init --ci --skip-targets-install
+          cp icons/icon.png /tmp/app-icon.png
+          tauri icon /tmp/app-icon.png
           STRINGS_XML="gen/android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|>RepairTracker<|>修记·维修管家<|g' "$STRINGS_XML"
