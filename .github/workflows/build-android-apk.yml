@@ -50,10 +50,10 @@ jobs:
         with:
           targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Install Prebuilt cargo-tauri v2
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-tauri@2
+      - name: Install Prebuilt Tauri v2 CLI (@tauri-apps/cli)
+        run: |
+          npm install -g "@tauri-apps/cli@^2.0.0"
+          tauri --version
 
       - name: Install Matching wasm-bindgen 0.2.130 Binary
         run: |
@@ -72,8 +72,8 @@ jobs:
       - name: Initialize Tauri v2 Android Project & Patch App Name + HTTP WebDAV
         working-directory: android-app/src-tauri
         run: |
-          cargo tauri android init --ci
-          cargo tauri icon icons/icon.png
+          tauri android init --ci
+          tauri icon icons/icon.png
           STRINGS_XML="gen/android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
             sed -i 's|>RepairTracker<|>修记·维修管家<|g' "$STRINGS_XML"
@@ -88,7 +88,7 @@ jobs:
       - name: Build Release Android APK (ARM64)
         working-directory: android-app/src-tauri
         run: |
-          cargo tauri android build --apk --target aarch64 --ci
+          tauri android build --apk --target aarch64 --ci
 
       - name: Zipalign & Sign APK (V1 + V2 + V3 Signed)
         run: |
