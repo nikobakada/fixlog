@@ -1,0 +1,13 @@
+[package]
+name = "repair-web-server"
+version = "1.0.0"
+edition = "2021"
+description = "修记·维修管家 高性能网页端服务（直接读取/同步 WebDAV 数据，并提供对账看板与内置 WebDAV 端点）"
+
+[dependencies]
+repair-core = { path = "../crates/repair-core" }
+axum = { version = "0.8", features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net", "signal"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

@@ -1,0 +1,146 @@
+name: Build & Sign Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform 34, Build-Tools & NDK 27
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> $GITHUB_ENV
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> $GITHUB_ENV
+
+      - name: Install Linux Tauri System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install Rust Stable Toolchain & Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Rust Cargo Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            android-app/src-tauri -> android-app/src-tauri/target
+
+      - name: Install Prebuilt wasm-bindgen (0.2.130) & cargo-tauri v2
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-tauri@2
+
+      - name: Install Matching wasm-bindgen 0.2.130 Binary
+        run: |
+          curl -sSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wb.tar.gz
+          tar -xzf /tmp/wb.tar.gz -C /tmp
+          find /tmp -name "wasm-bindgen" -type f -exec install -m 755 {} "$HOME/.cargo/bin/wasm-bindgen" \;
+          wasm-bindgen --version
+
+      - name: Generate App Icons & Compile Rust WASM Android UI
+        run: |
+          node scripts/gen-icons.js
+          cargo build -p repair-android-ui --target wasm32-unknown-unknown --release
+          mkdir -p android-app/dist/pkg
+          wasm-bindgen --target web --out-dir android-app/dist/pkg target/wasm32-unknown-unknown/release/repair_android_ui.wasm
+
+      - name: Initialize Tauri v2 Android Project & Patch Chinese App Name + HTTP WebDAV Support
+        working-directory: android-app/src-tauri
+        run: |
+          cargo tauri android init --ci
+          cargo tauri icon icons/icon.png
+          STRINGS_XML="gen/android/app/src/main/res/values/strings.xml"
+          if [ -f "$STRINGS_XML" ]; then
+            sed -i 's|>RepairTracker<|>修记·维修管家<|g' "$STRINGS_XML"
+          fi
+          MANIFEST_XML="gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST_XML" ]; then
+            if ! grep -q "usesCleartextTraffic" "$MANIFEST_XML"; then
+              sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST_XML"
+            fi
+          fi
+
+      - name: Build Release Android APK (ARM64)
+        working-directory: android-app/src-tauri
+        run: |
+          cargo tauri android build --apk --target aarch64 --ci
+
+      - name: Zipalign & Sign APK (Ready to Install on Any Android Phone)
+        run: |
+          UNSIGNED_APK=$(find android-app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found built APK: $UNSIGNED_APK"
+          test -n "$UNSIGNED_APK"
+
+          KEYSTORE="/tmp/repair-release.jks"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -alias repairtracker \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass repair123456 -keypass repair123456 \
+            -dname "CN=RepairTracker, OU=Mobile, O=XiuJi, L=CN, S=CN, C=CN"
+
+          mkdir -p release-apk
+          ALIGNED_APK="/tmp/aligned.apk"
+          SIGNED_APK="release-apk/RepairTracker_v1.0.0_arm64.apk"
+
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias repairtracker \
+            --ks-pass pass:repair123456 \
+            --key-pass pass:repair123456 \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify -v "$SIGNED_APK"
+          ls -lh release-apk/
+
+      - name: Upload Signed APK to GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RepairTracker-Android-APK
+          path: release-apk/RepairTracker_v1.0.0_arm64.apk
+          if-no-files-found: error
+
+      - name: Publish Signed APK to GitHub Releases (Direct Download Link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-latest
+          name: "修记·维修管家 Android APK (最新云编译版)"
+          body: |
+            ### 📱 修记 · 维修管家 (Rust Android 版)
+            - **安装包文件**：`RepairTracker_v1.0.0_arm64.apk`（已完成 V1/V2/V3 签名，下载到安卓手机即可直接安装）
+            - **适用架构**：主流 64 位安卓手机 (`arm64-v8a`)
+            - **核心特性**：企业/个人家电手填维修记录、客户管理、多维查找对账、WebDAV 云同步
+          files: release-apk/RepairTracker_v1.0.0_arm64.apk
+          prerelease: false

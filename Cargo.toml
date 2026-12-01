@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/repair-core",
+    "android-app/app-ui",
+    "web-server",
+]
+exclude = [
+    "android-app/src-tauri",
+]

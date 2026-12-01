@@ -1,0 +1,6 @@
+**/target/
+/data/
+*.tmp.json
+*.bak.json
+android-app/src-tauri/gen/
+*.keystore

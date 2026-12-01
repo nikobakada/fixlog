@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>修记 · 维修数据工作台 (WebDAV 网页端)</title>
+    <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- 打印对账单专用抬头（平时隐藏，打印时显示） -->
+    <div id="print-header" class="print-only">
+        <h1>维修服务明细对账单</h1>
+        <p id="print-subtitle"></p>
+    </div>
+
+    <div class="layout-shell">
+        <!-- 顶部导航栏 -->
+        <header class="topbar no-print">
+            <div class="topbar-left">
+                <div class="logo-badge">🔧</div>
+                <div>
+                    <div class="app-name">修记 · 维修数据工作台</div>
+                    <div class="app-tagline" id="sync-Indicator">连接 WebDAV 实时查看与对账管理</div>
+                </div>
+
+                <nav class="top-tabs">
+                    <button class="tab-btn active" data-view="records">📊 维修记录总表</button>
+                    <button class="tab-btn" data-view="customers">👥 客户档案与对账</button>
+                    <button class="tab-btn" data-view="webdav">☁️ WebDAV 数据源</button>
+                </nav>
+            </div>
+
+            <div class="topbar-right">
+                <button class="btn btn-outline" id="btn-pull-webdav" title="直接从 WebDAV 读取最新同步的数据">
+                    ☁️ 读取 WebDAV 数据
+                </button>
+                <button class="btn btn-outline" id="btn-sync-webdav" title="与 WebDAV 双向无损合并同步">
+                    🔄 双向同步
+                </button>
+                <button class="btn btn-ghost-accent" id="btn-toggle-phone-preview" title="在侧边预览 Rust 安卓 App 真机界面">
+                    📱 安卓端预览
+                </button>
+                <button class="btn btn-primary" id="btn-new-record">
+                    ＋ 新增维修单
+                </button>
+            </div>
+        </header>
+
+        <main class="main-container">
+            <!-- 视图 1：维修记录总表与多维检索 -->
+            <section id="view-records" class="view-panel active">
+                <!-- 4 项核心指标看板 -->
+                <div class="kpi-grid no-print">
+                    <div class="kpi-card">
+                        <div class="kpi-head">
+                            <span class="kpi-label">当前筛选维修单数</span>
+                            <span class="kpi-icon blue">📋</span>
+                        </div>
+                        <div class="kpi-value" id="kpi-count">0</div>
+                        <div class="kpi-foot" id="kpi-count-sub">公司 0 单 · 个人 0 单</div>
+                    </div>
+
+                    <div class="kpi-card highlight">
+                        <div class="kpi-head">
+                            <span class="kpi-label">筛选合计总金额</span>
+                            <span class="kpi-icon indigo">💰</span>
+                        </div>
+                        <div class="kpi-value" id="kpi-total">¥0.00</div>
+                        <div class="kpi-foot" id="kpi-month-sub">本月累计 ¥0.00</div>
+                    </div>
+
+                    <div class="kpi-card clickable" id="kpi-unpaid-card" title="点击筛选全部待结账记录">
+                        <div class="kpi-head">
+                            <span class="kpi-label">待结账 / 月结挂账</span>
+                            <span class="kpi-icon amber">⏳</span>
+                        </div>
+                        <div class="kpi-value warn" id="kpi-unpaid">¥0.00</div>
+                        <div class="kpi-foot" id="kpi-paid-sub">已结清 ¥0.00（点击只看待结）</div>
+                    </div>
+
+                    <div class="kpi-card">
+                        <div class="kpi-head">
+                            <span class="kpi-label">涉及客户数量</span>
+                            <span class="kpi-icon emerald">👥</span>
+                        </div>
+                        <div class="kpi-value" id="kpi-customers">0</div>
+                        <div class="kpi-foot" id="kpi-customers-sub">客户库共 0 位档案</div>
+                    </div>
+                </div>
+
+                <!-- 多维度精准检索栏（严格覆盖：已创建客户、手机号、姓名、公司名称、维修日期、综合词） -->
+                <div class="filter-panel no-print">
+                    <div class="filter-panel-top">
+                        <div class="quick-pills">
+                            <button class="pill active" data-qtype="">全部类型</button>
+                            <button class="pill" data-qtype="company">🏢 仅公司维修</button>
+                            <button class="pill" data-qtype="personal">🏠 仅个人家电</button>
+                            <span class="v-divider"></span>
+                            <button class="pill" data-qdate="today">今天</button>
+                            <button class="pill" data-qdate="week">近7天</button>
+                            <button class="pill" data-qdate="month">本月</button>
+                            <button class="pill" data-qdate="prev_month">上月</button>
+                            <span class="v-divider"></span>
+                            <button class="pill" id="pill-unpaid">⏳ 仅待结账</button>
+                        </div>
+
+                        <div class="toolbar-actions">
+                            <label class="btn btn-sm btn-outline file-btn" title="直接加载本地或网盘挂载目录中的 repair_data.json">
+                                📂 打开 JSON 数据文件
+                                <input type="file" id="input-import-json" accept=".json,application/json" hidden />
+                            </label>
+                            <button class="btn btn-sm btn-outline" id="btn-export-csv">📥 导出 Excel/CSV</button>
+                            <button class="btn btn-sm btn-outline" id="btn-print-table">🖨️ 打印对账单</button>
+                            <button class="btn btn-sm btn-ghost-danger" id="btn-reset-filters">↺ 清空筛选</button>
+                        </div>
+                    </div>
+
+                    <div class="filter-fields-grid">
+                        <div class="f-item">
+                            <label>👤 选择已创建客户</label>
+                            <select id="f-customer-id" class="f-control">
+                                <option value="">全部客户</option>
+                            </select>
+                        </div>
+                        <div class="f-item">
+                            <label>📞 客户手机号</label>
+                            <input type="text" id="f-phone" class="f-control" placeholder="输入手机号或后四位..." />
+                        </div>
+                        <div class="f-item">
+                            <label>🧑 客户姓名</label>
+                            <input type="text" id="f-name" class="f-control" placeholder="输入姓名或联系人..." />
+                        </div>
+                        <div class="f-item">
+                            <label>🏢 公司名称</label>
+                            <input type="text" id="f-company" class="f-control" placeholder="输入公司/单位名称..." />
+                        </div>
+                        <div class="f-item">
+                            <label>📅 指定维修日期</label>
+                            <input type="date" id="f-exact-date" class="f-control" />
+                        </div>
+                        <div class="f-item">
+                            <label>📆 日期范围（起 ~ 止）</label>
+                            <div class="date-range-inline">
+                                <input type="date" id="f-date-from" class="f-control" />
+                                <span>~</span>
+                                <input type="date" id="f-date-to" class="f-control" />
+                            </div>
+                        </div>
+                        <div class="f-item f-span-2">
+                            <label>🔍 综合关键词（房间号 / 维修内容 / 备注）</label>
+                            <input type="search" id="f-keyword" class="f-control" placeholder="例如：302室、格力空调、洗衣机、月结..." />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 数据表格主体 -->
+                <div class="table-card">
+                    <div class="table-responsive">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 112px;">维修日期</th>
+                                    <th style="width: 96px;">类型</th>
+                                    <th style="min-width: 170px;">公司名称 / 客户姓名</th>
+                                    <th style="width: 126px;">手机号</th>
+                                    <th style="width: 115px;">房间号</th>
+                                    <th style="min-width: 240px;">维修内容</th>
+                                    <th style="width: 110px; text-align: right;">单价 (元)</th>
+                                    <th style="width: 96px; text-align: center;">状态</th>
+                                    <th style="min-width: 150px;">备注</th>
+                                    <th class="no-print" style="width: 148px; text-align: right;">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="records-tbody"></tbody>
+                        </table>
+                    </div>
+
+                    <div id="empty-state-box" class="empty-box" hidden>
+                        <div class="empty-emoji">🛠️</div>
+                        <h3 id="empty-title">暂无维修记录</h3>
+                        <p id="empty-desc">您可以配置 WebDAV 直接拉取安卓 App 同步的记录，也可以点击下方导入示例数据快速体验。</p>
+                        <div class="empty-btns no-print">
+                            <button class="btn btn-primary" id="btn-empty-webdav">☁️ 配置并读取 WebDAV</button>
+                            <button class="btn btn-outline" id="btn-seed-demo">✨ 一键导入示例数据体验</button>
+                        </div>
+                    </div>
+
+                    <div class="table-footer">
+                        <div id="table-summary-left">共 0 条维修记录</div>
+                        <div class="table-summary-right" id="table-summary-right">合计金额：<strong>¥0.00</strong></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 视图 2：客户档案与分类对账 -->
+            <section id="view-customers" class="view-panel">
+                <div class="section-toolbar">
+                    <div class="search-inline">
+                        <input type="search" id="cust-filter-kw" class="f-control" style="width: 320px;"
+                            placeholder="搜索客户姓名 / 手机号 / 公司名称..." />
+                        <select id="cust-filter-type" class="f-control" style="width: 150px;">
+                            <option value="">全部客户类型</option>
+                            <option value="company">🏢 公司客户</option>
+                            <option value="personal">🏠 个人客户</option>
+                        </select>
+                    </div>
+                    <button class="btn btn-primary" id="btn-new-customer">＋ 新建客户档案</button>
+                </div>
+
+                <div id="customers-cards-grid" class="customers-grid"></div>
+            </section>
+
+            <!-- 视图 3：WebDAV 数据源连接设置 -->
+            <section id="view-webdav" class="view-panel">
+                <div class="webdav-layout">
+                    <div class="settings-panel">
+                        <h2>☁️ WebDAV 同步数据源配置</h2>
+                        <p class="panel-desc">
+                            填入与安卓端一致的 WebDAV 地址、账号和同步目录，网页端即可直接读取并展示手机端保存的所有维修记录，也支持双向合并同步。
+                        </p>
+
+                        <div class="preset-bar">
+                            <span>快捷模板：</span>
+                            <button type="button" class="chip-btn" data-preset-url="https://dav.jianguoyun.com/dav/">坚果云 WebDAV</button>
+                            <button type="button" class="chip-btn" data-preset-url="http://127.0.0.1:3080/dav/">本机内置 WebDAV 服务</button>
+                        </div>
+
+                        <div class="form-grid">
+                            <div class="f-item f-span-2">
+                                <label>🌐 WebDAV 服务器地址</label>
+                                <input type="url" id="wd-server-url" class="f-control" placeholder="例如：https://dav.jianguoyun.com/dav/" />
+                            </div>
+                            <div class="f-item">
+                                <label>👤 用户名 / 账号</label>
+                                <input type="text" id="wd-username" class="f-control" placeholder="网盘账号或邮箱" />
+                            </div>
+                            <div class="f-item">
+                                <label>🔑 密码 / 应用专用密码</label>
+                                <input type="password" id="wd-password" class="f-control" placeholder="坚果云请填应用密码" />
+                            </div>
+                            <div class="f-item f-span-2">
+                                <label>📂 同步目录路径</label>
+                                <input type="text" id="wd-remote-dir" class="f-control" placeholder="/RepairTracker/" value="/RepairTracker/" />
+                            </div>
+                        </div>
+
+                        <label class="checkbox-line">
+                            <input type="checkbox" id="wd-auto-sync" checked />
+                            <span>在网页端编辑或新增记录时，自动同步回 WebDAV</span>
+                        </label>
+
+                        <div class="status-callout" id="wd-status-box">
+                            尚未执行同步操作
+                        </div>
+
+                        <div class="btn-row">
+                            <button class="btn btn-outline" id="btn-wd-save">💾 仅保存配置</button>
+                            <button class="btn btn-outline" id="btn-wd-test">🔌 测试连接</button>
+                            <button class="btn btn-primary" id="btn-wd-pull-now">☁️ 保存并从 WebDAV 读取数据</button>
+                            <button class="btn btn-indigo" id="btn-wd-sync-now">🔄 双向合并同步</button>
+                        </div>
+                    </div>
+
+                    <div class="guide-panel">
+                        <h3>💡 使用指南</h3>
+                        <ol class="guide-list">
+                            <li>
+                                <strong>方式一：使用第三方网盘（推荐坚果云 / Nextcloud / Alist）</strong>
+                                <p>在坚果云「账户信息 → 安全选项」中生成一个「应用密码」，在安卓 App 与本网页端填入相同的服务器地址 <code>https://dav.jianguoyun.com/dav/</code> 和目录 <code>/RepairTracker/</code> 即可跨网同步。</p>
+                            </li>
+                            <li>
+                                <strong>方式二：零注册使用本程序内置的局域网 WebDAV</strong>
+                                <p>本网页端已内置标准 WebDAV 服务端点：<code>http://&lt;电脑局域网IP&gt;:3080/dav/</code>。手机连入同一 Wi-Fi 后，在安卓 App 中将该地址设为 WebDAV 服务器并点击同步，网页端即刻自动合并呈现！</p>
+                            </li>
+                            <li>
+                                <strong>方式三：直接打开同步盘中的文件</strong>
+                                <p>如果您的电脑挂载了 WebDAV 同步盘，也可直接点击表格上方的「📂 打开 JSON 数据文件」选中 <code>repair_data.json</code> 即时浏览与打印对账单。</p>
+                            </li>
+                        </ol>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- 右侧可折叠：Rust 安卓 App 实时交互预览抽屉 -->
+    <aside id="phone-preview-drawer" class="phone-drawer" hidden>
+        <div class="phone-drawer-head">
+            <span>📱 Rust 安卓端实时交互预览</span>
+            <div>
+                <a href="/mobile/" target="_blank" class="drawer-link">新窗口打开 ↗</a>
+                <button id="btn-close-phone-preview" class="icon-close">✕</button>
+            </div>
+        </div>
+        <div class="phone-mockup">
+            <iframe id="phone-iframe" src="about:blank" title="Rust Android App Preview"></iframe>
+        </div>
+    </aside>
+
+    <!-- 新增 / 编辑维修记录弹窗 -->
+    <div id="modal-record" class="modal-mask" hidden>
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="modal-record-title">新增维修记录</h3>
+                <button class="icon-close" data-close-modal="modal-record">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="f-item">
+                    <label>⚡ 从已有客户快速带入（选填，新客户直接在下方手填即可自动建档）</label>
+                    <select id="rec-pick-customer" class="f-control">
+                        <option value="">-- 手填新客户或选择已有客户 --</option>
+                    </select>
+                </div>
+
+                <div class="type-switch-row">
+                    <button type="button" class="type-btn active" data-rec-ctype="company">🏢 公司 / 单位维修</button>
+                    <button type="button" class="type-btn" data-rec-ctype="personal">🏠 个人 / 家电维修</button>
+                </div>
+
+                <div class="form-grid">
+                    <div class="f-item f-span-2">
+                        <label>🏢 公司名称</label>
+                        <input type="text" id="rec-company" class="f-control" placeholder="如：星辰数智科技有限公司（个人家电可留空）" />
+                    </div>
+                    <div class="f-item">
+                        <label>👤 客户姓名 / 联系人</label>
+                        <input type="text" id="rec-name" class="f-control" placeholder="如：张先生 / 陈主管" />
+                    </div>
+                    <div class="f-item">
+                        <label>📞 手机号</label>
+                        <input type="tel" id="rec-phone" class="f-control" placeholder="联系电话" />
+                    </div>
+                    <div class="f-item">
+                        <label>🚪 房间号 / 门牌号</label>
+                        <input type="text" id="rec-room" class="f-control" placeholder="如：302室 / 财务室 / 5栋1202" />
+                    </div>
+                    <div class="f-item">
+                        <label>📅 维修日期 *</label>
+                        <input type="date" id="rec-date" class="f-control" />
+                    </div>
+                    <div class="f-item f-span-2">
+                        <label>🔧 维修内容 *</label>
+                        <textarea id="rec-content" rows="3" class="f-control" placeholder="详细维修项目，如：格力3匹空调加氟清洗 / 洗衣机更换排水泵..."></textarea>
+                    </div>
+                    <div class="f-item">
+                        <label>💰 单价 (元)</label>
+                        <input type="number" step="0.01" min="0" id="rec-price" class="f-control" placeholder="0.00" />
+                    </div>
+                    <div class="f-item">
+                        <label>结算状态</label>
+                        <select id="rec-pay-status" class="f-control">
+                            <option value="paid">已结清</option>
+                            <option value="unpaid">待结账（月结/挂账）</option>
+                        </select>
+                    </div>
+                    <div class="f-item f-span-2">
+                        <label>📝 备注</label>
+                        <input type="text" id="rec-notes" class="f-control" placeholder="如：质保三个月、含配件费..." />
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline" data-close-modal="modal-record">取消</button>
+                <button class="btn btn-primary" id="btn-save-record">💾 保存记录</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新增 / 编辑客户弹窗 -->
+    <div id="modal-customer" class="modal-mask" hidden>
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="modal-customer-title">新建客户档案</h3>
+                <button class="icon-close" data-close-modal="modal-customer">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="type-switch-row">
+                    <button type="button" class="type-btn active" data-cust-ctype="company">🏢 公司客户</button>
+                    <button type="button" class="type-btn" data-cust-ctype="personal">🏠 个人客户</button>
+                </div>
+                <div class="form-grid">
+                    <div class="f-item f-span-2">
+                        <label>🏢 公司名称</label>
+                        <input type="text" id="cust-company" class="f-control" placeholder="公司或商户名称（个人可留空）" />
+                    </div>
+                    <div class="f-item">
+                        <label>👤 客户姓名</label>
+                        <input type="text" id="cust-name" class="f-control" placeholder="姓名或联系人" />
+                    </div>
+                    <div class="f-item">
+                        <label>📞 手机号</label>
+                        <input type="tel" id="cust-phone" class="f-control" placeholder="联系电话" />
+                    </div>
+                    <div class="f-item">
+                        <label>🚪 常用房间号</label>
+                        <input type="text" id="cust-room" class="f-control" placeholder="如：302室 / 5栋1202" />
+                    </div>
+                    <div class="f-item">
+                        <label>📍 地址</label>
+                        <input type="text" id="cust-address" class="f-control" placeholder="园区/小区地址" />
+                    </div>
+                    <div class="f-item f-span-2">
+                        <label>📝 客户备注</label>
+                        <input type="text" id="cust-notes" class="f-control" placeholder="如：每月28号对账结款" />
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline" data-close-modal="modal-customer">取消</button>
+                <button class="btn btn-primary" id="btn-save-customer">保存客户</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="./app.js"></script>
+</body>
+</html>

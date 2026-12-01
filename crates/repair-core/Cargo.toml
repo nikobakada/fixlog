@@ -1,0 +1,22 @@
+[package]
+name = "repair-core"
+version = "0.1.0"
+edition = "2021"
+description = "维修记录管理核心引擎：数据模型、多维查询、本地存储与 WebDAV 双向同步"
+
+[features]
+default = ["native"]
+native = ["dep:reqwest", "dep:uuid"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+uuid = { version = "1.11", features = ["v4", "serde"], optional = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), target_os = "windows"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"], optional = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-webpki-roots"], optional = true }
