@@ -39,14 +39,45 @@ mod tests {
             created_at: 100,
             updated_at: 100,
             deleted_at: None,
+            purged: false,
         };
         assert_eq!(r.formatted_price(), "150.50");
         assert!(!r.is_modified());
     }
 
     #[test]
+    fn test_priced_presets_backward_compat_and_trash_remaining() {
+        let json = r#"{
+            "content_presets": [
+                "空调检修",
+                {"text": "空调加氟", "price_cents": 15000}
+            ]
+        }"#;
+        let settings: AppSettings = serde_json::from_str(json).unwrap();
+        assert!(settings.trash_enabled);
+        assert_eq!(settings.effective_trash_days(), 60);
+        assert_eq!(settings.content_presets.len(), 2);
+        assert_eq!(settings.content_presets[0].text, "空调检修");
+        assert_eq!(settings.content_presets[0].price_cents, None);
+        assert_eq!(settings.content_presets[1].text, "空调加氟");
+        assert_eq!(
+            settings.content_presets[1].formatted_price_compact().as_deref(),
+            Some("150")
+        );
+
+        let del_ts = 1_000_000_000_000i64;
+        assert_eq!(
+            compute_trash_remaining_days(Some(del_ts), del_ts + 10 * 86_400_000, 60),
+            50
+        );
+        assert_eq!(
+            compute_trash_remaining_days(Some(del_ts), del_ts + 61 * 86_400_000, 60),
+            0
+        );
+    }
+
+    #[test]
     fn test_utc8_datetime_and_calendar_helpers() {
-        // 2026-12-02 12:51:59 +08:00 -> UTC 2026-12-02 04:51:59
         let days = days_from_civil(2026, 12, 2);
         let utc_secs = days * 86_400 + 4 * 3600 + 51 * 60 + 59;
         let ms = utc_secs * 1000;
@@ -58,7 +89,6 @@ mod tests {
             parse_backup_filename_display_time("repair_backup_20261202_125159.json"),
             "2026-12-02 12:51:59"
         );
-        // 2026-12-02 是周三
         assert_eq!(weekday_cn_short(2026, 12, 2), "周三");
         assert_eq!(format_ymd_cn_full("2026-12-02"), "2026年12月2日 周三");
         assert_eq!(days_in_month(2024, 2), 29);
@@ -73,27 +103,33 @@ mod tests {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?>
         <d:multistatus xmlns:d="DAV:">
             <d:response>
-                <d:href>/dav/RepairTracker/</d:href>
+                <d:href>/dav/FixLog/</d:href>
             </d:response>
             <d:response>
-                <d:href>/dav/RepairTracker/repair_data.json</d:href>
+                <d:href>/dav/FixLog/repair_data.json</d:href>
                 <d:propstat><d:prop><d:getcontentlength>2048</d:getcontentlength></d:prop></d:propstat>
             </d:response>
             <D:response xmlns:D="DAV:">
-                <D:href>/dav/RepairTracker/repair_backup_20261202_100000.json</D:href>
-                <D:propstat><D:prop><D:getcontentlength>1800</D:getcontentlength></D:prop></D:propstat>
+                <D:href>/dav/FixLog/repair_backup_20261202_100000.json</D:href>
+                <D:propstat><D:prop><D:getcontentlength>1800</D:getcontentlength></D:prop></d:propstat>
             </D:response>
             <ns0:response xmlns:ns0="DAV:">
-                <ns0:href>/dav/RepairTracker/repair_backup_20261202_123000.json</ns0:href>
+                <ns0:href>/dav/FixLog/repair_backup_20261202_123000.json</ns0:href>
                 <ns0:propstat><ns0:prop><ns0:getcontentlength>1950</ns0:getcontentlength></ns0:prop></ns0:propstat>
             </ns0:response>
         </d:multistatus>"#;
 
         let entries = parse_propfind_entries(xml);
         assert_eq!(entries.len(), 3);
-        assert!(entries.iter().any(|(n, sz)| n == "repair_backup_20261202_123000.json" && *sz == Some(1950)));
-        assert!(entries.iter().any(|(n, sz)| n == "repair_backup_20261202_100000.json" && *sz == Some(1800)));
-        assert!(entries.iter().any(|(n, sz)| n == "repair_data.json" && *sz == Some(2048)));
+        assert!(entries
+            .iter()
+            .any(|(n, sz)| n == "repair_backup_20261202_123000.json" && *sz == Some(1950)));
+        assert!(entries
+            .iter()
+            .any(|(n, sz)| n == "repair_backup_20261202_100000.json" && *sz == Some(1800)));
+        assert!(entries
+            .iter()
+            .any(|(n, sz)| n == "repair_data.json" && *sz == Some(2048)));
     }
 
     #[test]
@@ -116,6 +152,7 @@ mod tests {
                 created_at: 1000,
                 updated_at: 1000,
                 deleted_at: None,
+                purged: false,
             },
             RepairRecord {
                 id: "2".into(),
@@ -134,6 +171,7 @@ mod tests {
                 created_at: 900,
                 updated_at: 900,
                 deleted_at: None,
+                purged: false,
             },
         ];
 
@@ -196,6 +234,7 @@ mod tests {
                 created_at: 500,
                 updated_at: 1200,
                 deleted_at: None,
+                purged: false,
             }],
             records: vec![RepairRecord {
                 id: "r_local_only".into(),
@@ -214,6 +253,7 @@ mod tests {
                 created_at: 1100,
                 updated_at: 1100,
                 deleted_at: None,
+                purged: false,
             }],
         };
 
@@ -233,6 +273,7 @@ mod tests {
                 created_at: 500,
                 updated_at: 800,
                 deleted_at: None,
+                purged: false,
             }],
             records: vec![RepairRecord {
                 id: "r_remote_only".into(),
@@ -251,6 +292,7 @@ mod tests {
                 created_at: 950,
                 updated_at: 950,
                 deleted_at: None,
+                purged: false,
             }],
         };
 

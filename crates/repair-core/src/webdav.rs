@@ -100,7 +100,7 @@ fn build_http_client() -> Result<Client, String> {
     Client::builder()
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent("FixLog-Rust/1.1")
+        .user_agent("FixLog/1.2")
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))
 }

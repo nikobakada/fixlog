@@ -89,7 +89,8 @@ jobs:
 
           STRINGS_XML="gen/android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
-            sed -i 's|>RepairTracker<|>修记<|g' "$STRINGS_XML"
+            sed -i 's|>RepairTracker<|>FixLog<|g' "$STRINGS_XML"
+            sed -i 's|>修记<|>FixLog<|g' "$STRINGS_XML"
           fi
 
           MANIFEST_XML="gen/android/app/src/main/AndroidManifest.xml"
@@ -152,6 +153,6 @@ jobs:
             gh release upload v1.0.0-latest release-apk/fixlog_v1.0.0_arm64.apk --clobber
           else
             gh release create v1.0.0-latest release-apk/fixlog_v1.0.0_arm64.apk \
-              --title "FixLog 修记 Android APK (Material Design 3)" \
-              --notes "基于 Rust 开发的安卓维修记录与客户对账应用（Material Design 3 界面、自研快捷日历、WebDAV 自动同步保留最新3份版本备份）。"
+              --title "FixLog Android APK (Material Design 3)" \
+              --notes "FixLog 安卓维修记录与客户对账应用（Material Design 3 界面、左右滑动快捷日历、带预设价格快捷词条、60天回收站、WebDAV 自动同步多版本保留）。"
           fi

@@ -1,8 +1,8 @@
 [package]
 name = "repair-android-ui"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
-description = "修记 安卓端 Material Design 3 Rust WebAssembly 界面"
+description = "FixLog 安卓端 Material Design 3 Rust WebAssembly 界面"
 
 [lib]
 crate-type = ["cdylib"]
@@ -37,6 +37,9 @@ features = [
     "Event",
     "EventTarget",
     "MouseEvent",
+    "TouchEvent",
+    "TouchList",
+    "Touch",
     "InputEvent",
     "Headers",
     "Request",

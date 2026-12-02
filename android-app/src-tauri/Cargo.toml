@@ -1,7 +1,7 @@
 [package]
 name = "repair-android-app"
-version = "1.0.0"
-description = "修记·维修管家 - 基于 Rust 开发的安卓维修记录与 WebDAV 同步应用"
+version = "1.2.0"
+description = "FixLog - Rust 安卓维修记录与 WebDAV 同步应用"
 edition = "2021"
 
 [lib]

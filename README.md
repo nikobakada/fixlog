@@ -1,97 +1,71 @@
-# 修记 · 维修管家 (Repair Tracker) — Rust 安卓端 + 高性能 WebDAV 网页端
+# FixLog
 
-一套专为日常设备与家电维修场景打造的**全栈 Rust 维修记录、客户管理、对账统计与 WebDAV 云同步系统**。同时覆盖 **企业/单位维保**（如某公司某房间的空调、打印机维修，支持月底统一对账）与 **个人家庭维修**（如居民家电维修当场结清）。
+基于 **Rust** 构建的轻量级维修记录、客户档案、对账统计与 WebDAV 云同步系统，包含 **Android 客户端（Material Design 3）** 与 **高性能网页端数据工作台**。
 
----
-
-## ✨ 核心功能亮点
-
-1. **手填记录直观顺手（兼顾公司与个人客户）**
-   - 手填核心要素：**房间号**、**维修日期**（支持今天/昨天快捷点选）、**维修内容**（支持快捷词条一键追加 + 自由手填）、**单价**（精确到“分”存储，彻底杜绝浮点金额误差）、**备注**及**结算状态**（已结清 / 待结账）。
-   - **老客户一键带出 & 新客户自动建档**：记账时可按手机号/姓名/公司名快速选中已创建的客户（并自动推荐该客户历史填过的房间号）；若是新客户，直接填好保存即可自动归入客户档案库。
-2. **多维度秒级精准查找与对账汇总**
-   - 支持按已创建客户直接筛选，或按 **手机号**（支持前缀/后四位）、**客户姓名**、**公司名称**、**维修日期**（单日精确查找或起止日期区间）及房间号/维修内容综合关键词组合检索。
-   - 实时计算当前筛选结果的 **总单数、总金额、已结清金额、待结账金额**，月底给合作公司拉对账单一目了然。
-3. **WebDAV 双向无损合并同步**
-   - 完整实现 RFC 4918 WebDAV 客户端协议（`PROPFIND` / `MKCOL` 自动建目录 / `GET` / `PUT`），支持 **坚果云**、**Nextcloud**、**Alist / OpenList**、**群晖 NAS** 等所有标准 WebDAV 服务。
-   - 采用实体级 `UUID + updated_at + deleted_at` 墓碑合并算法：多端离线修改同步时逐条合并，绝不互相覆盖丢单。
-4. **高性能网页端看板（Rust `axum` 单文件服务）**
-   - 网页端可直接连接并读取 WebDAV 中同步的 `repair_data.json` 展示历史记录，彻底规避纯浏览器访问坚果云等 WebDAV 时的跨域（CORS）限制；同时也支持直接打开本地同步盘中的 JSON 文件。
-   - 支持宽屏多条件筛选、**一键导出 Excel 兼容的 CSV 对账表**、**A4 排版打印对账单**，并**内置标准局域网 WebDAV 服务端点 (`/dav/`)** 与 **安卓端真机交互预览抽屉 (`/mobile/`)**。
+适用于企业/单位日常设备维保（支持月结对账与一键生成微信对账单）及个人家庭家电维修记录。
 
 ---
 
-## 📂 项目目录结构
+## 核心特性
+
+### 1. Android 客户端（Tauri v2 + Rust WebAssembly + Material Design 3）
+- **Material Design 3 界面**：支持跟随系统 / 浅色 / 深色模式与 4 套 Material You 主题色板（靛蓝、青碧、紫韵、琥珀），纯内联矢量图标，离线零依赖。
+- **多级导航栈与原生返回手势**：底部四栏为「记录 / 对账 / 客户 / 设置」，所有二级页面支持安卓系统侧滑逐级返回；首页二次返回回到桌面，支持未保存编辑拦截提醒。
+- **自研快捷日历选择器**：替代系统原生日期控件，支持「今天 / 昨天 / 前天 / 本月1日」一键直达、**左右滑动切换月份**与年月网格快速跳转。
+- **带预设单价的常用快捷词条**：可在设置中自定义常用维修项目与可选预设单价，记账点选词条时自动填入内容与金额，且随时可直接手动修改。
+- **完整时间戳与一键拨号**：每条维修记录自动保存并展示 **填写时间** 与 **修改时间**；点击客户电话通过原生 `Intent.ACTION_DIAL` 直接唤起系统拨号盘。
+- **对账统计与回收站**：内置「对账」专页（时段汇总、待结账客户列表、一键整户结清、一键复制/分享微信对账单）；默认开启 **60 天回收站**（可自定义 15/30/60/90 天），误删记录与客户可随时恢复。
+- **WebDAV 自动同步与多版本保留**：位于「设置 → WebDAV 云同步与备份」，支持坚果云、Nextcloud、Alist、群晖 NAS 及内置服务；默认开启后台无阻塞自动同步，按时间保留最新 **3 / 5 / 10 份**历史快照并支持应用内一键恢复。
+- **原生本地导出与导入**：支持将 CSV 对账单与完整 JSON 备份直接保存至手机 `Download/FixLog/` 目录，并支持从本地 JSON 文件无损合并导入。
+
+### 2. 网页端数据工作台（Rust `axum`）
+- 单文件高性能服务（默认端口 `3080`），服务端代理直连 WebDAV（无跨域限制），直接展示并同步手机端记录。
+- 支持多条件组合检索（手机号、姓名、公司名、房间号、维修日期/区间）、导出 Excel 兼容 UTF-8 BOM CSV、A4 打印对账单。
+- 内置标准 RFC 4918 WebDAV 服务端点（`/dav/`）及移动端真机预览入口（`/mobile/`）。
+
+---
+
+## 项目结构
 
 ```text
-rjian/
-├── crates/
-│   └── repair-core/          # 100% Rust 核心引擎（数据模型、多维检索、原子存储、WebDAV 协议与无损合并）
-├── android-app/              # 100% Rust 安卓应用（Tauri v2 原生宿主 + Rust WebAssembly 移动端 UI）
-│   ├── app-ui/               # Rust (wasm32-unknown-unknown) 移动端响应式界面源码
-│   ├── dist/                 # 编译生成的移动端前端与 WASM 产物
-│   └── src-tauri/            # Tauri v2 Android / Desktop 原生宿主与系统命令层
-├── web-server/               # 高性能网页端服务（Rust Axum + 宽屏数据看板 + 内置 WebDAV 服务端）
-│   ├── src/main.rs           # 单文件高性能 HTTP API 与内置 /dav/ WebDAV 服务
-│   └── static/               # 网页端宽屏管理看板界面（支持筛选、对账、导出 CSV、A4 打印）
-├── scripts/
-│   ├── gen-icons.js          # 生成标准 RGBA 应用图标
-│   └── build-android-apk.ps1 # 本机一键编译打包 Android APK 脚本
-├── .github/workflows/
-│   └── build-android-apk.yml # GitHub Actions 云端零配置自动编译 APK 工作流
-└── 启动网页端看板.bat          # Windows 双击一键启动网页端与安卓真机预览
+fixlog/
+├── crates/repair-core/               # 共享纯 Rust 核心库（数据模型、多维查询、原子存储、回收站、WebDAV 同步）
+├── android-app/
+│   ├── app-ui/                       # Rust WebAssembly Material Design 3 移动端界面
+│   ├── dist/                         # 移动端静态资源与编译产物
+│   └── src-tauri/                    # Tauri v2 原生宿主与安卓定制 MainActivity.kt
+├── web-server/                       # Rust Axum 网页端看板与内置 WebDAV 服务
+├── scripts/                          # 本地/云端打包与图标生成脚本
+└── .github/workflows/                # GitHub Actions 自动编译并签名 ARM64 APK
 ```
 
 ---
 
-## 🚀 快速开始
+## 快速开始
 
-### 1. 启动网页端工作台 & 立即预览安卓端界面（已在当前电脑编译就绪）
+### 启动电脑网页端工作台
+- Windows 直接双击根目录 `启动网页端看板.bat`，或命令行运行：
+  ```bash
+  cargo run -p repair-web-server --release
+  ```
+- 启动后访问：
+  - 网页端工作台：`http://127.0.0.1:3080`
+  - 手机端实时预览：`http://127.0.0.1:3080/mobile/`
+  - 内置局域网 WebDAV：`http://<本机局域网IP>:3080/dav/`
 
-直接双击项目根目录下的 **`启动网页端看板.bat`**，或在终端执行：
-
-```powershell
-.\target\release\repair-web-server.exe
-```
-
-启动后在浏览器访问：
-- **电脑网页端看板**：`http://127.0.0.1:3080`
-- **安卓 App 真机交互预览**：点击网页右上角 **「📱 安卓端预览」**，或用手机/浏览器直接访问 `http://127.0.0.1:3080/mobile/`
-- **内置 WebDAV 同步源**：`http://<电脑局域网IP>:3080/dav/`
-
-> 💡 首次打开若数据为空，可点击页面上的 **「✨ 导入示例数据体验」** 立即体验公司客户与个人家电维修的查找与对账效果。
-
----
-
-### 2. 编译生成安卓安装包 (`.apk`)
-
-由于安卓 APK 交叉编译需要 Android SDK / NDK，本项目同时提供 **云端免环境自动打包** 与 **本地打包** 两种方式：
-
-#### 方式 A：GitHub Actions 云端自动打包（无需在本机安装 10GB Android Studio，推荐）
-1. 将本仓库推送到您的 GitHub 仓库（`main` 或 `master` 分支）。
-2. 内置工作流 [build-android-apk.yml](.github/workflows/build-android-apk.yml) 会自动配置 JDK 17、Android SDK/NDK 与 Rust 交叉编译链，编译并上传 `repair-tracker-android-apk` 产物，直接下载安装到安卓手机即可。
-
-#### 方式 B：Windows 本机打包
-1. 安装 Android Studio（勾选 Android SDK Platform 34 与 **NDK (Side by side)**）及 JDK 17。
-2. 在 PowerShell 中执行一键打包脚本：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\build-android-apk.ps1
-   ```
-3. 生成的 APK 位于：`android-app/src-tauri/gen/android/app/build/outputs/apk/`。
+### 下载或自行打包 Android APK
+- **直接下载**：前往本仓库 [Releases](https://github.com/nikobakada/fixlog/releases/tag/v1.0.0-latest) 下载最新已签名 ARM64 安装包 `fixlog_v1.0.0_arm64.apk`。
+- **云端自动打包**：双击 `一键云端打包APK.bat` 推送至 `main` 分支，GitHub Actions 将自动编译、zipalign 并完成 V1/V2/V3 签名后更新 Release。
+- **修改移动端界面后重新编译 WASM**：
+  ```bash
+  cargo build -p repair-android-ui --target wasm32-unknown-unknown --release
+  wasm-bindgen --target web --out-dir android-app/dist/pkg target/wasm32-unknown-unknown/release/repair_android_ui.wasm
+  ```
 
 ---
 
-## ☁️ WebDAV 同步配置说明
+## WebDAV 同步配置说明
 
-### 使用坚果云（推荐公网跨设备同步）
-1. 登录坚果云网页版 → 右上角「账户信息」→「安全选项」→「第三方应用管理」→ 添加应用密码。
-2. 在 **安卓 App「WebDAV同步」页** 与 **网页端「WebDAV 数据源」页** 填入相同配置：
-   - **服务器地址**：`https://dav.jianguoyun.com/dav/`
-   - **用户名**：您的坚果云注册邮箱
-   - **密码**：刚才生成的 **应用专用密码**
-   - **同步目录**：`/RepairTracker/`
-3. 在安卓端开启「保存后自动同步」，之后在电脑网页端点击 **「☁️ 读取 WebDAV 数据」** 即可直接呈现手机上保存的所有维修记录。
-
-### 使用网页端内置 WebDAV（免注册局域网直连同步）
-1. 在电脑上运行 `启动网页端看板.bat`（假设电脑局域网 IP 为 `192.168.1.100`）。
-2. 在安卓 App 的 WebDAV 服务器地址中填写 `http://192.168.1.100:3080/dav/`，目录保持 `/RepairTracker/`，点击同步后电脑网页端即刻自动合并并展示全部记录。
+1. **坚果云 / Nextcloud / Alist**：在「设置 → WebDAV 云同步与备份」中填写服务器地址（如 `https://dav.jianguoyun.com/dav/`）、账号、应用专用密码与远端目录（默认 `/FixLog/`），开启自动同步即可。
+2. **局域网零配置同步**：电脑运行 FixLog 网页端后，手机在同一 Wi-Fi 下将 WebDAV 地址设为 `http://<电脑IP>:3080/dav/` 即可双向同步。
+3. **版本保留策略**：云端主文件为 `repair_data.json`，每次数据变更同步时会生成带时间戳的历史快照 `repair_backup_YYYYMMDD_HHMMSS.json`，并按设置自动保留最新 3 / 5 / 10 份。

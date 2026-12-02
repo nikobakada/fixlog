@@ -1,5 +1,5 @@
 /* ==========================================================================
-   修记 (FixLog) — Material Design 3 (Material You) Android UI Stylesheet
+   FixLog — Material Design 3 (Material You) Android UI Stylesheet
    ========================================================================== */
 
 :root,
@@ -1161,15 +1161,56 @@ button {
 }
 
 .m3-item-title {
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 600;
     color: var(--md-on-surface);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .m3-item-sub {
-    font-size: 12.5px;
+    font-size: 12px;
+    line-height: 1.35;
     color: var(--md-on-surface-variant);
     margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.m3-chip-price {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--md-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.m3-dp-swipe-area {
+    touch-action: pan-y;
+    user-select: none;
+}
+
+.m3-dp-swipe-area.slide-left {
+    animation: m3-slide-l 0.16s ease-out;
+}
+
+.m3-dp-swipe-area.slide-right {
+    animation: m3-slide-r 0.16s ease-out;
+}
+
+@keyframes m3-slide-l {
+    from { opacity: 0.4; transform: translateX(18px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes m3-slide-r {
+    from { opacity: 0.4; transform: translateX(-18px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
+.m3-segmented.cols-4 {
+    grid-template-columns: repeat(4, 1fr);
 }
 
 .m3-switch {

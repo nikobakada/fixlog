@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::models::{
-    AppSettings, Customer, CustomerType, PaymentStatus, RecordFilter, RepairRecord, StatsSummary,
-    SyncVault, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
+    AppSettings, ContentPreset, Customer, CustomerType, PaymentStatus, RecordFilter, RepairRecord,
+    StatsSummary, SyncVault, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 use crate::query::{
     compute_stats, customer_recent_rooms, find_matching_customer, query_customers, query_records,
@@ -87,14 +87,16 @@ impl LocalStore {
             AppSettings::default()
         };
 
-        Ok(Self {
+        let store = Self {
             data_dir: dir,
             inner: Arc::new(RwLock::new(StoreInner {
                 vault,
                 webdav,
                 settings,
             })),
-        })
+        };
+        let _ = store.auto_purge_expired_trash();
+        Ok(store)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -159,6 +161,46 @@ impl LocalStore {
         Ok(())
     }
 
+    /// 自动清理回收站中超过保留天数（默认 60 天）的已删除记录与客户
+    pub fn auto_purge_expired_trash(&self) -> Result<usize, String> {
+        let ts = now_ms();
+        let mut guard = self.inner.write().unwrap();
+        let retention_days = guard.settings.effective_trash_days() as i64;
+        let max_age_ms = retention_days * 86_400_000;
+        let mut purged_count = 0usize;
+
+        for rec in guard.vault.records.iter_mut() {
+            if rec.is_in_trash() {
+                if let Some(del_ts) = rec.deleted_at {
+                    if ts.saturating_sub(del_ts) >= max_age_ms {
+                        rec.purged = true;
+                        rec.updated_at = ts;
+                        purged_count += 1;
+                    }
+                }
+            }
+        }
+        for cust in guard.vault.customers.iter_mut() {
+            if cust.is_in_trash() {
+                if let Some(del_ts) = cust.deleted_at {
+                    if ts.saturating_sub(del_ts) >= max_age_ms {
+                        cust.purged = true;
+                        cust.updated_at = ts;
+                        purged_count += 1;
+                    }
+                }
+            }
+        }
+
+        if purged_count > 0 {
+            guard.vault.updated_at = ts;
+            let snapshot = guard.vault.clone();
+            drop(guard);
+            self.persist_vault(&snapshot)?;
+        }
+        Ok(purged_count)
+    }
+
     pub fn get_vault_snapshot(&self) -> SyncVault {
         let guard = self.inner.read().unwrap();
         guard.vault.clone()
@@ -205,11 +247,18 @@ impl LocalStore {
 
     pub fn save_app_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
         settings.shop_name = settings.shop_name.trim().to_string();
+        settings.trash_retention_days = settings.effective_trash_days();
         settings.content_presets = settings
             .content_presets
             .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .filter_map(|p| {
+                let t = p.text.trim().to_string();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(ContentPreset::new(t, p.price_cents))
+                }
+            })
             .collect();
         settings.note_presets = settings
             .note_presets
@@ -218,8 +267,11 @@ impl LocalStore {
             .filter(|s| !s.is_empty())
             .collect();
         self.persist_settings(&settings)?;
-        let mut guard = self.inner.write().unwrap();
-        guard.settings = settings.clone();
+        {
+            let mut guard = self.inner.write().unwrap();
+            guard.settings = settings.clone();
+        }
+        let _ = self.auto_purge_expired_trash();
         Ok(settings)
     }
 
@@ -262,12 +314,14 @@ impl LocalStore {
             return Err("请至少填写客户姓名、手机号或公司名称中的一项".to_string());
         }
 
-        let effective_type =
-            if !company_name.is_empty() && input.customer_type == CustomerType::Personal && name.is_empty() {
-                CustomerType::Company
-            } else {
-                input.customer_type
-            };
+        let effective_type = if !company_name.is_empty()
+            && input.customer_type == CustomerType::Personal
+            && name.is_empty()
+        {
+            CustomerType::Company
+        } else {
+            input.customer_type
+        };
 
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
@@ -283,9 +337,9 @@ impl LocalStore {
                 existing.notes = input.notes.trim().to_string();
                 existing.updated_at = ts;
                 existing.deleted_at = None;
+                existing.purged = false;
                 let updated = existing.clone();
 
-                // 仅当客户核心快照字段实际变化时，同步刷新关联维修记录中的冗余客户快照
                 for rec in guard.vault.records.iter_mut() {
                     if rec.customer_id == updated.id && !rec.is_deleted() {
                         let changed = rec.customer_type != updated.customer_type
@@ -315,6 +369,7 @@ impl LocalStore {
                     created_at: ts,
                     updated_at: ts,
                     deleted_at: None,
+                    purged: false,
                 };
                 guard.vault.customers.push(c.clone());
                 c
@@ -332,6 +387,7 @@ impl LocalStore {
                 created_at: ts,
                 updated_at: ts,
                 deleted_at: None,
+                purged: false,
             };
             guard.vault.customers.push(c.clone());
             c
@@ -347,6 +403,7 @@ impl LocalStore {
     pub fn delete_customer(&self, customer_id: &str) -> Result<(), String> {
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
+        let trash_on = guard.settings.trash_enabled;
         let found = guard
             .vault
             .customers
@@ -354,6 +411,44 @@ impl LocalStore {
             .find(|c| c.id == customer_id && !c.is_deleted())
             .ok_or_else(|| "未找到该客户".to_string())?;
         found.deleted_at = Some(ts);
+        found.purged = !trash_on;
+        found.updated_at = ts;
+        guard.vault.updated_at = ts;
+        let snapshot = guard.vault.clone();
+        drop(guard);
+        self.persist_vault(&snapshot)
+    }
+
+    pub fn restore_customer(&self, customer_id: &str) -> Result<Customer, String> {
+        let ts = now_ms();
+        let mut guard = self.inner.write().unwrap();
+        let found = guard
+            .vault
+            .customers
+            .iter_mut()
+            .find(|c| c.id == customer_id && c.is_in_trash())
+            .ok_or_else(|| "回收站中未找到该客户".to_string())?;
+        found.deleted_at = None;
+        found.purged = false;
+        found.updated_at = ts;
+        let restored = found.clone();
+        guard.vault.updated_at = ts;
+        let snapshot = guard.vault.clone();
+        drop(guard);
+        self.persist_vault(&snapshot)?;
+        Ok(restored)
+    }
+
+    pub fn permanent_delete_customer(&self, customer_id: &str) -> Result<(), String> {
+        let ts = now_ms();
+        let mut guard = self.inner.write().unwrap();
+        let found = guard
+            .vault
+            .customers
+            .iter_mut()
+            .find(|c| c.id == customer_id && c.is_in_trash())
+            .ok_or_else(|| "回收站中未找到该客户".to_string())?;
+        found.purged = true;
         found.updated_at = ts;
         guard.vault.updated_at = ts;
         let snapshot = guard.vault.clone();
@@ -471,6 +566,7 @@ impl LocalStore {
                 created_at: ts,
                 updated_at: ts,
                 deleted_at: None,
+                purged: false,
             };
             let new_id = new_c.id.clone();
             guard.vault.customers.push(new_c);
@@ -501,6 +597,7 @@ impl LocalStore {
                 }
                 existing.updated_at = ts;
                 existing.deleted_at = None;
+                existing.purged = false;
                 existing.clone()
             } else {
                 let rec = RepairRecord {
@@ -520,6 +617,7 @@ impl LocalStore {
                     created_at: ts,
                     updated_at: ts,
                     deleted_at: None,
+                    purged: false,
                 };
                 guard.vault.records.push(rec.clone());
                 rec
@@ -542,6 +640,7 @@ impl LocalStore {
                 created_at: ts,
                 updated_at: ts,
                 deleted_at: None,
+                purged: false,
             };
             guard.vault.records.push(rec.clone());
             rec
@@ -576,7 +675,6 @@ impl LocalStore {
         Ok(updated)
     }
 
-    /// 批量将某位客户名下所有“待结账”记录标记为“已结清”
     pub fn settle_customer_unpaid(&self, customer_id: &str) -> Result<usize, String> {
         let ts = now_ms();
         let mut count = 0usize;
@@ -603,6 +701,7 @@ impl LocalStore {
     pub fn delete_record(&self, record_id: &str) -> Result<(), String> {
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
+        let trash_on = guard.settings.trash_enabled;
         let rec = guard
             .vault
             .records
@@ -610,6 +709,7 @@ impl LocalStore {
             .find(|r| r.id == record_id && !r.is_deleted())
             .ok_or_else(|| "未找到该维修记录".to_string())?;
         rec.deleted_at = Some(ts);
+        rec.purged = !trash_on;
         rec.updated_at = ts;
         guard.vault.updated_at = ts;
         let snapshot = guard.vault.clone();
@@ -617,12 +717,77 @@ impl LocalStore {
         self.persist_vault(&snapshot)
     }
 
-    /// 清理已软删除的历史墓碑数据
+    pub fn restore_record(&self, record_id: &str) -> Result<RepairRecord, String> {
+        let ts = now_ms();
+        let mut guard = self.inner.write().unwrap();
+        let rec = guard
+            .vault
+            .records
+            .iter_mut()
+            .find(|r| r.id == record_id && r.is_in_trash())
+            .ok_or_else(|| "回收站中未找到该维修记录".to_string())?;
+        rec.deleted_at = None;
+        rec.purged = false;
+        rec.updated_at = ts;
+        let restored = rec.clone();
+        guard.vault.updated_at = ts;
+        let snapshot = guard.vault.clone();
+        drop(guard);
+        self.persist_vault(&snapshot)?;
+        Ok(restored)
+    }
+
+    pub fn permanent_delete_record(&self, record_id: &str) -> Result<(), String> {
+        let ts = now_ms();
+        let mut guard = self.inner.write().unwrap();
+        let rec = guard
+            .vault
+            .records
+            .iter_mut()
+            .find(|r| r.id == record_id && r.is_in_trash())
+            .ok_or_else(|| "回收站中未找到该维修记录".to_string())?;
+        rec.purged = true;
+        rec.updated_at = ts;
+        guard.vault.updated_at = ts;
+        let snapshot = guard.vault.clone();
+        drop(guard);
+        self.persist_vault(&snapshot)
+    }
+
+    /// 清空回收站（将回收站内所有项目标为彻底清除）
+    pub fn empty_trash(&self) -> Result<usize, String> {
+        let ts = now_ms();
+        let mut count = 0usize;
+        let mut guard = self.inner.write().unwrap();
+        for rec in guard.vault.records.iter_mut() {
+            if rec.is_in_trash() {
+                rec.purged = true;
+                rec.updated_at = ts;
+                count += 1;
+            }
+        }
+        for cust in guard.vault.customers.iter_mut() {
+            if cust.is_in_trash() {
+                cust.purged = true;
+                cust.updated_at = ts;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            guard.vault.updated_at = ts;
+            let snapshot = guard.vault.clone();
+            drop(guard);
+            self.persist_vault(&snapshot)?;
+        }
+        Ok(count)
+    }
+
+    /// 清理已彻底清除的历史墓碑数据（不影响回收站内待恢复项目）
     pub fn purge_deleted_tombstones(&self) -> Result<usize, String> {
         let mut guard = self.inner.write().unwrap();
         let before = guard.vault.customers.len() + guard.vault.records.len();
-        guard.vault.customers.retain(|c| !c.is_deleted());
-        guard.vault.records.retain(|r| !r.is_deleted());
+        guard.vault.customers.retain(|c| !(c.is_deleted() && c.purged));
+        guard.vault.records.retain(|r| !(r.is_deleted() && r.purged));
         let after = guard.vault.customers.len() + guard.vault.records.len();
         let removed = before.saturating_sub(after);
         if removed > 0 {
@@ -634,7 +799,6 @@ impl LocalStore {
         Ok(removed)
     }
 
-    /// 清空全部本地数据（重置为空库）
     pub fn clear_all_local_data(&self) -> Result<(), String> {
         let empty = SyncVault {
             schema_version: 1,
@@ -660,7 +824,6 @@ impl LocalStore {
         }
     }
 
-    /// 一键填充示例数据
     pub fn seed_sample_data(&self) -> Result<usize, String> {
         let c1 = self.upsert_customer(UpsertCustomerInput {
             id: None,

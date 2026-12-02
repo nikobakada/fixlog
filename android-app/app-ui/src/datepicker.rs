@@ -42,6 +42,8 @@ pub struct DatePickerState {
     pub view_year: i32,
     pub view_month: u32,
     pub ym_grid_open: bool,
+    /// 切换月份时的滑动方向动画标记：-1 向右滑(上月)，1 向左滑(下月)，0 无
+    pub slide_dir: i8,
 }
 
 impl Default for DatePickerState {
@@ -53,6 +55,7 @@ impl Default for DatePickerState {
             view_year: 2026,
             view_month: 12,
             ym_grid_open: false,
+            slide_dir: 0,
         }
     }
 }
@@ -63,6 +66,7 @@ impl DatePickerState {
         self.target = target;
         self.selected_ymd = current_ymd.trim().to_string();
         self.ym_grid_open = false;
+        self.slide_dir = 0;
 
         let anchor = if !self.selected_ymd.is_empty() {
             self.selected_ymd.as_str()
@@ -83,6 +87,7 @@ impl DatePickerState {
         total_m = total_m.clamp(2000 * 12, 2099 * 12 + 11);
         self.view_year = total_m.div_euclid(12);
         self.view_month = (total_m.rem_euclid(12) + 1) as u32;
+        self.slide_dir = if delta > 0 { 1 } else if delta < 0 { -1 } else { 0 };
     }
 }
 
@@ -211,13 +216,21 @@ pub fn render_date_picker_modal(
             ));
         }
 
+        let anim_cls = match dp.slide_dir {
+            1 => "slide-left",
+            -1 => "slide-right",
+            _ => "",
+        };
+
         format!(
             r#"
-            <div class="m3-weekdays">
-                <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span class="wk-end">六</span><span class="wk-end">日</span>
-            </div>
-            <div class="m3-days-grid">
-                {cells}
+            <div id="dp-swipe-area" class="m3-dp-swipe-area {anim_cls}">
+                <div class="m3-weekdays">
+                    <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span class="wk-end">六</span><span class="wk-end">日</span>
+                </div>
+                <div class="m3-days-grid">
+                    {cells}
+                </div>
             </div>
             "#
         )

@@ -142,6 +142,28 @@ pub fn query_customers(
     list
 }
 
+/// 查询回收站中的维修记录（按删除时间倒序）
+pub fn query_trashed_records(records: &[RepairRecord]) -> Vec<RepairRecord> {
+    let mut list: Vec<RepairRecord> = records
+        .iter()
+        .filter(|r| r.is_in_trash())
+        .cloned()
+        .collect();
+    list.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+    list
+}
+
+/// 查询回收站中的客户档案（按删除时间倒序）
+pub fn query_trashed_customers(customers: &[Customer]) -> Vec<Customer> {
+    let mut list: Vec<Customer> = customers
+        .iter()
+        .filter(|c| c.is_in_trash())
+        .cloned()
+        .collect();
+    list.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+    list
+}
+
 /// 提取某个客户历史使用过的房间号列表（去重，方便新建记录时一键点选）
 pub fn customer_recent_rooms(
     customer: Option<&Customer>,

@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 /// 客户类型：公司客户 或 个人客户
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -59,8 +63,8 @@ impl ThemeMode {
     pub fn label(&self) -> &'static str {
         match self {
             ThemeMode::System => "跟随系统",
-            ThemeMode::Light => "浅色模式",
-            ThemeMode::Dark => "深色模式",
+            ThemeMode::Light => "浅色",
+            ThemeMode::Dark => "深色",
         }
     }
 }
@@ -96,21 +100,89 @@ impl ColorSeed {
     }
 }
 
+/// 常用维修内容快捷词条（支持可选预设单价，点击词条时自动填入内容与价格）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContentPreset {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_cents: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ContentPresetCompat {
+    Plain(String),
+    Full {
+        text: String,
+        #[serde(default)]
+        price_cents: Option<i64>,
+    },
+}
+
+impl<'de> Deserialize<'de> for ContentPreset {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match ContentPresetCompat::deserialize(deserializer)? {
+            ContentPresetCompat::Plain(text) => Ok(ContentPreset {
+                text,
+                price_cents: None,
+            }),
+            ContentPresetCompat::Full { text, price_cents } => Ok(ContentPreset {
+                text,
+                price_cents: price_cents.filter(|&c| c > 0),
+            }),
+        }
+    }
+}
+
+impl ContentPreset {
+    pub fn new(text: impl Into<String>, price_cents: Option<i64>) -> Self {
+        Self {
+            text: text.into(),
+            price_cents: price_cents.filter(|&c| c > 0),
+        }
+    }
+
+    /// 紧凑格式化价格文本（如 `150`、`88.5`、`120.50`）
+    pub fn formatted_price_compact(&self) -> Option<String> {
+        let cents = self.price_cents.filter(|&c| c > 0)?;
+        Some(format_cents_compact(cents))
+    }
+}
+
+pub fn format_cents_compact(cents: i64) -> String {
+    let abs = cents.abs();
+    let sign = if cents < 0 { "-" } else { "" };
+    if abs % 100 == 0 {
+        format!("{}{}", sign, abs / 100)
+    } else if abs % 10 == 0 {
+        format!("{}{}.{}", sign, abs / 100, (abs % 100) / 10)
+    } else {
+        format!("{}{}.{:02}", sign, abs / 100, abs % 100)
+    }
+}
+
 fn default_true() -> bool {
     true
 }
 
-pub fn default_content_presets() -> Vec<String> {
+fn default_trash_days() -> u32 {
+    60
+}
+
+pub fn default_content_presets() -> Vec<ContentPreset> {
     vec![
-        "空调检修".to_string(),
-        "空调加氟清洗".to_string(),
-        "洗衣机维修".to_string(),
-        "冰箱维修".to_string(),
-        "热水器维修".to_string(),
-        "电脑网络维护".to_string(),
-        "打印机维修".to_string(),
-        "水电电路维修".to_string(),
-        "门锁五金更换".to_string(),
+        ContentPreset::new("空调检修", Some(8000)),
+        ContentPreset::new("空调加氟清洗", Some(15000)),
+        ContentPreset::new("洗衣机维修", Some(12000)),
+        ContentPreset::new("冰箱维修", Some(15000)),
+        ContentPreset::new("热水器维修", Some(12000)),
+        ContentPreset::new("电脑网络维护", Some(10000)),
+        ContentPreset::new("打印机维修", Some(10000)),
+        ContentPreset::new("水电电路维修", Some(8000)),
+        ContentPreset::new("门锁五金更换", None),
     ]
 }
 
@@ -139,11 +211,17 @@ pub struct AppSettings {
     pub show_record_timestamps: bool,
     #[serde(default = "default_true")]
     pub confirm_before_discard: bool,
+    /// 是否开启回收站（默认开启）
+    #[serde(default = "default_true")]
+    pub trash_enabled: bool,
+    /// 回收站自动清理天数（默认 60 天）
+    #[serde(default = "default_trash_days")]
+    pub trash_retention_days: u32,
     #[serde(default = "default_content_presets")]
-    pub content_presets: Vec<String>,
+    pub content_presets: Vec<ContentPreset>,
     #[serde(default = "default_note_presets")]
     pub note_presets: Vec<String>,
-    /// 对账单抬头名称（选填，例如维修部或师傅名称）
+    /// 对账单抬头署名（选填）
     #[serde(default)]
     pub shop_name: String,
 }
@@ -161,10 +239,36 @@ impl Default for AppSettings {
             default_payment_status: PaymentStatus::Paid,
             show_record_timestamps: true,
             confirm_before_discard: true,
+            trash_enabled: true,
+            trash_retention_days: 60,
             content_presets: default_content_presets(),
             note_presets: default_note_presets(),
             shop_name: String::new(),
         }
+    }
+}
+
+impl AppSettings {
+    pub fn effective_trash_days(&self) -> u32 {
+        if self.trash_retention_days == 0 {
+            60
+        } else {
+            self.trash_retention_days.clamp(1, 365)
+        }
+    }
+}
+
+/// 计算回收站条目剩余保留天数
+pub fn compute_trash_remaining_days(deleted_at: Option<i64>, now_ms: i64, retention_days: u32) -> u32 {
+    let Some(del_ms) = deleted_at else {
+        return 0;
+    };
+    let total_ms = (retention_days.max(1) as i64) * 86_400_000;
+    let elapsed = (now_ms - del_ms).max(0);
+    if elapsed >= total_ms {
+        0
+    } else {
+        (((total_ms - elapsed) + 86_399_999) / 86_400_000) as u32
     }
 }
 
@@ -174,31 +278,26 @@ pub struct Customer {
     pub id: String,
     #[serde(default)]
     pub customer_type: CustomerType,
-    /// 客户姓名 / 联系人姓名
     #[serde(default)]
     pub name: String,
-    /// 客户手机号
     #[serde(default)]
     pub phone: String,
-    /// 公司名称
     #[serde(default)]
     pub company_name: String,
-    /// 常用房间号 / 门牌号
     #[serde(default)]
     pub default_room: String,
-    /// 地址或补充说明
     #[serde(default)]
     pub address: String,
-    /// 客户备注
     #[serde(default)]
     pub notes: String,
-    /// 创建时间（毫秒时间戳）
     pub created_at: i64,
-    /// 最后修改时间（毫秒时间戳，用于 WebDAV 双向增量合并）
     pub updated_at: i64,
-    /// 软删除时间戳（用于多端同步删除状态，防止已删数据复活）
+    /// 软删除时间戳（进入回收站的时间）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    /// 是否已从回收站彻底清除（保留墓碑防止云同步复活，但不再显示于回收站）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub purged: bool,
 }
 
 impl Customer {
@@ -206,7 +305,10 @@ impl Customer {
         self.deleted_at.is_some()
     }
 
-    /// 用于界面展示的主标题（优先公司名称或客户姓名）
+    pub fn is_in_trash(&self) -> bool {
+        self.deleted_at.is_some() && !self.purged
+    }
+
     pub fn display_title(&self) -> String {
         let company = self.company_name.trim();
         let name = self.name.trim();
@@ -225,7 +327,6 @@ impl Customer {
         }
     }
 
-    /// 检查客户是否匹配关键字（姓名、手机号、公司名称、常用房间、备注）
     pub fn matches_keyword(&self, kw: &str) -> bool {
         let q = kw.trim().to_lowercase();
         if q.is_empty() {
@@ -244,37 +345,26 @@ impl Customer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepairRecord {
     pub id: String,
-    /// 关联的客户 ID
     pub customer_id: String,
     #[serde(default)]
     pub customer_type: CustomerType,
-    /// 客户姓名（冗余快照）
     #[serde(default)]
     pub customer_name: String,
-    /// 客户手机号
     #[serde(default)]
     pub customer_phone: String,
-    /// 公司名称
     #[serde(default)]
     pub company_name: String,
 
-    /// 1. 房间号
     #[serde(default)]
     pub room_number: String,
-    /// 2. 维修日期（格式 YYYY-MM-DD）
     pub repair_date: String,
-    /// 3. 维修内容
     pub repair_content: String,
-    /// 4. 单价（精确到分，避免浮点精度误差；例如 15000 表示 150.00 元）
     pub unit_price_cents: i64,
-    /// 单价（元）
     #[serde(default)]
     pub unit_price: f64,
-    /// 5. 备注
     #[serde(default)]
     pub notes: String,
 
-    /// 结算状态（已结清 / 待结账）
     #[serde(default)]
     pub payment_status: PaymentStatus,
 
@@ -284,6 +374,8 @@ pub struct RepairRecord {
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub purged: bool,
 }
 
 impl RepairRecord {
@@ -291,12 +383,14 @@ impl RepairRecord {
         self.deleted_at.is_some()
     }
 
-    /// 判断记录创建后是否经历过修改（容差 1 秒）
+    pub fn is_in_trash(&self) -> bool {
+        self.deleted_at.is_some() && !self.purged
+    }
+
     pub fn is_modified(&self) -> bool {
         self.updated_at > self.created_at.saturating_add(1000)
     }
 
-    /// 将“元”浮点数安全转换为整数“分”
     pub fn yuan_to_cents(yuan: f64) -> i64 {
         if !yuan.is_finite() || yuan < 0.0 {
             return 0;
@@ -304,7 +398,6 @@ impl RepairRecord {
         (yuan * 100.0).round() as i64
     }
 
-    /// 解析手填单价字符串为分
     pub fn parse_price_to_cents(input: &str) -> Result<i64, String> {
         let cleaned = input
             .trim()
@@ -325,14 +418,12 @@ impl RepairRecord {
         Ok(Self::yuan_to_cents(val))
     }
 
-    /// 精确格式化单价（元，保留两位小数）
     pub fn formatted_price(&self) -> String {
         let sign = if self.unit_price_cents < 0 { "-" } else { "" };
         let abs = self.unit_price_cents.abs();
         format!("{}{}.{:02}", sign, abs / 100, abs % 100)
     }
 
-    /// 确保 `unit_price` 与 `unit_price_cents` 同步一致
     pub fn normalize_price(&mut self) {
         if self.unit_price_cents == 0 && self.unit_price > 0.0 {
             self.unit_price_cents = Self::yuan_to_cents(self.unit_price);
@@ -341,7 +432,6 @@ impl RepairRecord {
         }
     }
 
-    /// 客户展示主名称
     pub fn customer_display_name(&self) -> String {
         let comp = self.company_name.trim();
         let name = self.customer_name.trim();
@@ -444,16 +534,13 @@ pub struct StatsSummary {
 /// WebDAV 同步配置（支持自动同步与按时间保留最后 N 份云端备份，默认 3 份）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebDavConfig {
-    /// WebDAV 服务器根地址
     #[serde(default)]
     pub server_url: String,
-    /// WebDAV 用户名 / 账号
     #[serde(default)]
     pub username: String,
-    /// WebDAV 密码 / 应用专用密码
     #[serde(default)]
     pub password: String,
-    /// 远端存放目录，默认 /RepairTracker/
+    /// 远端存放目录，默认 /FixLog/
     #[serde(default = "default_remote_dir")]
     pub remote_dir: String,
     /// 是否自动同步（默认开启）
@@ -462,16 +549,14 @@ pub struct WebDavConfig {
     /// 云端按时间保留的历史备份份数（默认保留最后 3 份）
     #[serde(default = "default_max_backups")]
     pub max_backups: usize,
-    /// 上次成功同步时间戳（毫秒）
     #[serde(default)]
     pub last_sync_at: Option<i64>,
-    /// 上次同步结果摘要
     #[serde(default)]
     pub last_sync_message: Option<String>,
 }
 
 fn default_remote_dir() -> String {
-    "/RepairTracker/".to_string()
+    "/FixLog/".to_string()
 }
 
 fn default_max_backups() -> usize {
@@ -509,7 +594,7 @@ impl WebDavConfig {
     pub fn effective_remote_dir(&self) -> String {
         let trimmed = self.remote_dir.trim();
         if trimmed.is_empty() {
-            "/RepairTracker/".to_string()
+            "/FixLog/".to_string()
         } else {
             let mut s = trimmed.replace('\\', "/");
             if !s.starts_with('/') {
@@ -578,7 +663,6 @@ pub struct SyncReport {
 
 // ======================= 纯 Rust 日历与北京时间 (UTC+8) 工具函数 =======================
 
-/// 将 Unix 纪元天数转换为公历 (year, month, day) — Howard Hinnant 算法
 pub fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -593,7 +677,6 @@ pub fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (year as i32, m, d)
 }
 
-/// 将公历 (year, month, day) 转换为 Unix 纪元天数
 pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let y = (year as i64) - if month <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -623,10 +706,8 @@ pub fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
-/// 返回星期几（0 = 周一, ..., 6 = 周日）
 pub fn weekday_monday_zero(year: i32, month: u32, day: u32) -> u32 {
     let days = days_from_civil(year, month, day);
-    // 1970-01-01 为周四 (3)
     (days + 3).rem_euclid(7) as u32
 }
 
@@ -663,7 +744,6 @@ pub fn format_ymd_cn_full(s: &str) -> String {
     }
 }
 
-/// 将毫秒级 Unix 时间戳转为北京时间 (UTC+8) 分解值
 pub fn ms_to_utc8_parts(ms: i64) -> Option<(i32, u32, u32, u32, u32, u32)> {
     if ms <= 0 {
         return None;
@@ -679,7 +759,6 @@ pub fn ms_to_utc8_parts(ms: i64) -> Option<(i32, u32, u32, u32, u32, u32)> {
     Some((y, m, d, hh, mm, ss))
 }
 
-/// 格式化北京时间时间戳，例如 `2026-12-02 13:05` 或 `2026-12-02 13:05:29`
 pub fn format_datetime_utc8(ms: i64, include_seconds: bool) -> String {
     let Some((y, m, d, hh, mm, ss)) = ms_to_utc8_parts(ms) else {
         return "—".to_string();
@@ -691,7 +770,14 @@ pub fn format_datetime_utc8(ms: i64, include_seconds: bool) -> String {
     }
 }
 
-/// 生成用于云端备份文件名的紧凑时间戳，例如 `20261202_130529`
+/// 精简月-日时间格式（如 `12-02 14:20`），用于设置栏与单行副标题减少换行
+pub fn format_short_md_hm_utc8(ms: i64) -> String {
+    let Some((_, m, d, hh, mm, _)) = ms_to_utc8_parts(ms) else {
+        return "—".to_string();
+    };
+    format!("{:02}-{:02} {:02}:{:02}", m, d, hh, mm)
+}
+
 pub fn format_backup_stamp_utc8(ms: i64) -> String {
     let Some((y, m, d, hh, mm, ss)) = ms_to_utc8_parts(ms) else {
         return "00000000_000000".to_string();
@@ -699,14 +785,12 @@ pub fn format_backup_stamp_utc8(ms: i64) -> String {
     format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, m, d, hh, mm, ss)
 }
 
-/// 从备份文件名（如 `repair_backup_20261202_130529.json`）解析可读时间
 pub fn parse_backup_filename_display_time(filename: &str) -> String {
     let core = filename
         .strip_prefix("repair_backup_")
         .unwrap_or(filename)
         .strip_suffix(".json")
         .unwrap_or(filename);
-    // 兼容 YYYYMMDD_HHMMSS 或带毫秒后缀 YYYYMMDD_HHMMSS_mmm
     if core.len() >= 15 && core.as_bytes().get(8) == Some(&b'_') {
         let d = &core[0..8];
         let t = &core[9..15];

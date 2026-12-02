@@ -117,6 +117,30 @@ async fn api_delete_record(
     ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
+async fn api_restore_record(
+    State(st): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(e) = st.store.restore_record(&id) {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_permanent_delete_record(
+    State(st): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(e) = st.store.permanent_delete_record(&id) {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
 async fn api_toggle_payment(
     State(st): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
@@ -167,6 +191,39 @@ async fn api_delete_customer(
         }
         Err(e) => err_resp::<serde_json::Value>(e).into_response(),
     }
+}
+
+async fn api_restore_customer(
+    State(st): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(e) = st.store.restore_customer(&id) {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_permanent_delete_customer(
+    State(st): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(e) = st.store.permanent_delete_customer(&id) {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_empty_trash(State(st): State<Arc<ServerState>>) -> Response {
+    if let Err(e) = st.store.empty_trash() {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_save_settings(
@@ -378,7 +435,7 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn sync_local_to_builtin_dav(st: &ServerState) {
-    let default_dir = st.dav_root.join("RepairTracker");
+    let default_dir = st.dav_root.join("FixLog");
     let _ = std::fs::create_dir_all(&default_dir);
     if let Ok(json) = serde_json::to_vec_pretty(&st.store.get_vault_snapshot()) {
         let _ = std::fs::write(default_dir.join("repair_data.json"), json);
@@ -630,9 +687,14 @@ async fn main() {
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/records", post(api_upsert_record))
         .route("/api/records/{id}", delete(api_delete_record))
+        .route("/api/records/{id}/restore", post(api_restore_record))
+        .route("/api/records/{id}/permanent", delete(api_permanent_delete_record))
         .route("/api/records/{id}/toggle-payment", post(api_toggle_payment))
         .route("/api/customers", post(api_upsert_customer))
         .route("/api/customers/{id}", delete(api_delete_customer))
+        .route("/api/customers/{id}/restore", post(api_restore_customer))
+        .route("/api/customers/{id}/permanent", delete(api_permanent_delete_customer))
+        .route("/api/trash/empty", post(api_empty_trash))
         .route(
             "/api/customers/{id}/settle-unpaid",
             post(api_settle_customer_unpaid),
@@ -660,10 +722,10 @@ async fn main() {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     println!("==========================================================");
-    println!("  修记 · 维修管家 网页端服务已启动");
-    println!("  电脑网页端数据看板 : http://127.0.0.1:{}", port);
-    println!("  安卓端真机交互预览 : http://127.0.0.1:{}/mobile/", port);
-    println!("  内置 WebDAV 同步源 : http://127.0.0.1:{}/dav/", port);
+    println!("  FixLog Web Dashboard & Built-in WebDAV Server Started");
+    println!("  Web Dashboard : http://127.0.0.1:{}", port);
+    println!("  Mobile App UI : http://127.0.0.1:{}/mobile/", port);
+    println!("  Built-in DAV  : http://127.0.0.1:{}/dav/", port);
     println!("==========================================================");
 
     let listener = tokio::net::TcpListener::bind(addr)

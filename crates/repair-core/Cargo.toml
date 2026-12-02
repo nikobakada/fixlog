@@ -2,7 +2,7 @@
 name = "repair-core"
 version = "0.1.0"
 edition = "2021"
-description = "维修记录管理核心引擎：数据模型、多维查询、本地存储与 WebDAV 双向同步"
+description = "FixLog 维修记录管理核心引擎：数据模型、多维查询、本地存储与 WebDAV 双向同步"
 
 [features]
 default = ["native"]

@@ -351,6 +351,32 @@ pub async fn api_delete_record(id: &str) -> Result<BootstrapPayload, String> {
     }
 }
 
+pub async fn api_restore_record(id: &str) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("restore_record", &IdWrapper { id }).await
+    } else {
+        http_json::<EmptyArgs, BootstrapPayload>(
+            "POST",
+            &format!("/api/records/{}/restore", id),
+            None,
+        )
+        .await
+    }
+}
+
+pub async fn api_permanent_delete_record(id: &str) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("permanent_delete_record", &IdWrapper { id }).await
+    } else {
+        http_json::<EmptyArgs, BootstrapPayload>(
+            "DELETE",
+            &format!("/api/records/{}/permanent", id),
+            None,
+        )
+        .await
+    }
+}
+
 pub async fn api_toggle_payment(id: &str) -> Result<BootstrapPayload, String> {
     if is_tauri_runtime() {
         tauri_invoke("toggle_record_payment", &IdWrapper { id }).await
@@ -397,6 +423,40 @@ pub async fn api_delete_customer(id: &str) -> Result<(), String> {
         )
         .await?;
         Ok(())
+    }
+}
+
+pub async fn api_restore_customer(id: &str) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("restore_customer", &IdWrapper { id }).await
+    } else {
+        http_json::<EmptyArgs, BootstrapPayload>(
+            "POST",
+            &format!("/api/customers/{}/restore", id),
+            None,
+        )
+        .await
+    }
+}
+
+pub async fn api_permanent_delete_customer(id: &str) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("permanent_delete_customer", &IdWrapper { id }).await
+    } else {
+        http_json::<EmptyArgs, BootstrapPayload>(
+            "DELETE",
+            &format!("/api/customers/{}/permanent", id),
+            None,
+        )
+        .await
+    }
+}
+
+pub async fn api_empty_trash() -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("empty_trash", &EmptyArgs {}).await
+    } else {
+        http_json("POST", "/api/trash/empty", Some(&EmptyArgs {})).await
     }
 }
 

@@ -3,7 +3,9 @@
 export const memory: WebAssembly.Memory;
 export const start_app: () => void;
 export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___wasm_bindgen_a8e1139daaf392c4___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_a8e1139daaf392c4___JsError___true_: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___web_sys_ac97a8b405646a4e___features__gen_Event__Event______true_: (a: number, b: number, c: any) => void;
+export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___web_sys_a037b1a59d2c0ed0___features__gen_MouseEvent__MouseEvent______true_: (a: number, b: number, c: any) => void;
+export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___web_sys_a037b1a59d2c0ed0___features__gen_MouseEvent__MouseEvent______true__3: (a: number, b: number, c: any) => void;
+export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___web_sys_a037b1a59d2c0ed0___features__gen_MouseEvent__MouseEvent______true__4: (a: number, b: number, c: any) => void;
 export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke___wasm_bindgen_a8e1139daaf392c4___JsValue__true_: (a: number, b: number) => any;
 export const wasm_bindgen_a8e1139daaf392c4___convert__closures_____invoke_______true_: (a: number, b: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

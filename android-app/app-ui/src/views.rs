@@ -1,10 +1,14 @@
 //! Material Design 3 全页面与组件渲染模块
 
 use repair_core::models::{
-    format_datetime_utc8, ColorSeed, CustomerType, PaymentStatus, RecordFilter, RemoteBackupInfo,
-    RepairRecord, SyncVault, ThemeMode, WebDavConfig,
+    compute_trash_remaining_days, format_datetime_utc8, format_short_md_hm_utc8, ColorSeed,
+    CustomerType, PaymentStatus, RecordFilter, RemoteBackupInfo, RepairRecord, SyncVault,
+    ThemeMode, WebDavConfig,
 };
-use repair_core::query::{compute_stats, customer_recent_rooms, query_customers, query_records};
+use repair_core::query::{
+    compute_stats, customer_recent_rooms, query_customers, query_records, query_trashed_customers,
+    query_trashed_records,
+};
 
 use crate::datepicker::{render_date_picker_modal, DatePickerState};
 use crate::icons::icon;
@@ -26,6 +30,7 @@ pub enum SubPage {
     SettingsWebDav,
     SettingsPresets,
     SettingsData,
+    RecycleBin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +38,9 @@ pub enum ConfirmDialog {
     DiscardEditor,
     DeleteRecord(String),
     DeleteCustomer(String),
+    PermanentDeleteRecord(String),
+    PermanentDeleteCustomer(String),
+    EmptyTrash,
     SettleCustomer(String),
     RestoreCloudBackup(String),
     SeedDemo,
@@ -261,6 +269,16 @@ pub fn render_app_shell(
                 String::new(),
                 render_settings_data_page(app),
             ),
+            SubPage::RecycleBin => {
+                let trash_cnt = query_trashed_records(&app.vault.records).len()
+                    + query_trashed_customers(&app.vault.customers).len();
+                let right = if trash_cnt > 0 {
+                    r#"<button type="button" class="m3-btn-text danger" data-action="ask-empty-trash">清空</button>"#.to_string()
+                } else {
+                    String::new()
+                };
+                ("回收站", right, render_recycle_bin_page(app))
+            }
         };
 
         return format!(
@@ -1025,9 +1043,16 @@ fn render_record_editor_page(app: &UiApp) -> String {
 
     let mut content_chips = String::new();
     for item in &app.settings.content_presets {
+        let price_cents = item.price_cents.unwrap_or(0);
+        let price_badge = item
+            .formatted_price_compact()
+            .map(|p| format!(r#" <span class="m3-chip-price">¥{}</span>"#, p))
+            .unwrap_or_default();
         content_chips.push_str(&format!(
-            r#"<button type="button" class="m3-chip tonal" data-action="append-content" data-val="{v}">+{v}</button>"#,
-            v = esc(item)
+            r#"<button type="button" class="m3-chip tonal" data-action="append-content" data-val="{v}" data-price="{pc}"><span>+{v}</span>{pb}</button>"#,
+            v = esc(&item.text),
+            pc = price_cents,
+            pb = price_badge,
         ));
     }
 
@@ -1656,19 +1681,28 @@ fn render_settings_root(app: &UiApp) -> String {
     let s = &app.settings;
 
     let wd_sub = if w.is_configured() {
-        let sync_mode = if w.auto_sync { "自动同步开启" } else { "手动同步" };
+        let sync_mode = if w.auto_sync { "自动同步" } else { "手动同步" };
         let t = w
             .last_sync_at
-            .map(|ms| format_datetime_utc8(ms, false))
+            .map(format_short_md_hm_utc8)
             .unwrap_or_else(|| "未同步".to_string());
         format!(
-            "{} · 保留最后 {} 份 · 最近 {}",
+            "{} · 留{}份 · {}",
             sync_mode,
             w.effective_max_backups(),
             t
         )
     } else {
-        "未配置 · 点击设置云端自动同步与历史备份".to_string()
+        "未配置 · 点击设置云端自动同步".to_string()
+    };
+
+    let trash_cnt = query_trashed_records(&app.vault.records).len()
+        + query_trashed_customers(&app.vault.customers).len();
+    let trash_days = s.effective_trash_days();
+    let trash_sub = if s.trash_enabled {
+        format!("共 {} 项可恢复 · {}天自动清除", trash_cnt, trash_days)
+    } else {
+        format!("已关闭 · 现有 {} 项", trash_cnt)
     };
 
     let rec_cnt = app.vault.records.iter().filter(|r| !r.is_deleted()).count();
@@ -1697,6 +1731,17 @@ fn render_settings_root(app: &UiApp) -> String {
         )
     };
 
+    let td_btn = |days: u32| {
+        let cls = if trash_days == days {
+            "m3-seg-item active"
+        } else {
+            "m3-seg-item"
+        };
+        format!(
+            r#"<button type="button" class="{cls}" data-action="set-trash-days" data-days="{days}">{days}天</button>"#,
+        )
+    };
+
     format!(
         r#"
         <div class="m3-group-header">同步与备份</div>
@@ -1709,14 +1754,42 @@ fn render_settings_root(app: &UiApp) -> String {
                 </div>
                 {ico_next}
             </button>
+            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="trash">
+                <div class="m3-item-ico">{ico_del}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">回收站</div>
+                    <div class="m3-item-sub">{trash_sub}</div>
+                </div>
+                {ico_next}
+            </button>
             <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="data">
                 <div class="m3-item-ico">{ico_storage}</div>
                 <div class="m3-item-main">
                     <div class="m3-item-title">本地备份与数据管理</div>
-                    <div class="m3-item-sub">导出 CSV / JSON 备份、导入恢复、数据清理</div>
+                    <div class="m3-item-sub">导出 CSV / JSON、导入恢复与清理</div>
                 </div>
                 {ico_next}
             </button>
+        </div>
+
+        <div class="m3-group-header">回收站设置</div>
+        <div class="m3-settings-group">
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">开启回收站</div>
+                    <div class="m3-item-sub">删除记录先移入回收站，误删可恢复</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-trash-enabled" {chk_trash} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
+            <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="m3-item-title">回收站自动清理周期</div>
+                <div class="m3-segmented cols-4">
+                    {td15}{td30}{td60}{td90}
+                </div>
+            </div>
         </div>
 
         <div class="m3-group-header">记账与显示偏好</div>
@@ -1740,24 +1813,24 @@ fn render_settings_root(app: &UiApp) -> String {
             <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="presets">
                 <div class="m3-item-ico">{ico_bm}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">常用快捷词条管理</div>
-                    <div class="m3-item-sub">维修内容词条 {cp_len} 个 · 备注词条 {np_len} 个</div>
+                    <div class="m3-item-title">常用快捷词条与预设单价</div>
+                    <div class="m3-item-sub">维修词条 {cp_len} 个 · 备注词条 {np_len} 个</div>
                 </div>
                 {ico_next}
             </button>
 
             <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
-                <div class="m3-item-title">对账单服务方署名</div>
+                <div class="m3-item-title">对账单署名</div>
                 <div style="display:flex;gap:8px;">
-                    <input id="set-shop-name" type="text" class="m3-input" style="height:40px;" placeholder="选填（分享对账单时展示）" value="{shop}" />
+                    <input id="set-shop-name" type="text" class="m3-input" style="height:40px;" placeholder="选填（分享对账单抬头）" value="{shop}" />
                     <button type="button" class="m3-btn-tonal" style="height:40px;flex-shrink:0;" data-action="save-shop-name">保存</button>
                 </div>
             </div>
 
             <div class="m3-list-item">
                 <div class="m3-item-main">
-                    <div class="m3-item-title">列表显示填写与修改时间</div>
-                    <div class="m3-item-sub">在维修记录卡片底部展示时间戳</div>
+                    <div class="m3-item-title">卡片显示填写与修改时间</div>
+                    <div class="m3-item-sub">列表卡片底部展示读写时间戳</div>
                 </div>
                 <label class="m3-switch">
                     <input type="checkbox" data-action="toggle-show-ts" {chk_ts} />
@@ -1768,7 +1841,7 @@ fn render_settings_root(app: &UiApp) -> String {
             <div class="m3-list-item">
                 <div class="m3-item-main">
                     <div class="m3-item-title">未保存退出确认</div>
-                    <div class="m3-item-sub">编辑中途返回时提示是否放弃修改</div>
+                    <div class="m3-item-sub">编辑中途返回时提示确认</div>
                 </div>
                 <label class="m3-switch">
                     <input type="checkbox" data-action="toggle-confirm-discard" {chk_discard} />
@@ -1777,7 +1850,7 @@ fn render_settings_root(app: &UiApp) -> String {
             </div>
         </div>
 
-        <div class="m3-group-header">外观与 Material You 配色</div>
+        <div class="m3-group-header">外观与主题</div>
         <div class="m3-settings-group">
             <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
                 <div class="m3-item-title">深浅色外观</div>
@@ -1800,16 +1873,23 @@ fn render_settings_root(app: &UiApp) -> String {
             <div class="m3-list-item">
                 <div class="m3-item-ico">{ico_info}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">修记 v1.1.0</div>
-                    <div class="m3-item-sub">当前共存储 {rec_cnt} 条维修记录 · {cust_cnt} 位客户档案</div>
+                    <div class="m3-item-title">FixLog v1.2.0</div>
+                    <div class="m3-item-sub">{rec_cnt} 条维修记录 · {cust_cnt} 位客户档案</div>
                 </div>
             </div>
         </div>
         "#,
         ico_cloud = icon("cloud"),
         wd_sub = esc(&wd_sub),
+        ico_del = icon("delete"),
+        trash_sub = esc(&trash_sub),
         ico_next = icon("chevron_right"),
         ico_storage = icon("storage"),
+        chk_trash = if s.trash_enabled { "checked" } else { "" },
+        td15 = td_btn(15),
+        td30 = td_btn(30),
+        td60 = td_btn(60),
+        td90 = td_btn(90),
         dc_comp = if s.default_customer_type == CustomerType::Company { "active" } else { "" },
         dc_pers = if s.default_customer_type == CustomerType::Personal { "active" } else { "" },
         dp_paid = if s.default_payment_status == PaymentStatus::Paid { "active" } else { "" },
@@ -1847,10 +1927,14 @@ fn render_settings_webdav_page(app: &UiApp) -> String {
         .last_sync_at
         .map(|ms| format_datetime_utc8(ms, true))
         .unwrap_or_else(|| "尚未同步".to_string());
+    let dynamic_default_msg = format!(
+        "开启自动同步后，自动合并并按时间保留最后 {} 份版本备份。",
+        keep
+    );
     let last_msg = w
         .last_sync_message
         .as_deref()
-        .unwrap_or("开启自动同步后，每次新增或修改会自动合并同步并按时间保留最后 3 份版本备份。");
+        .unwrap_or(&dynamic_default_msg);
 
     let backups_html = if !w.is_configured() {
         r#"<div style="padding:16px;text-align:center;font-size:13px;color:var(--md-on-surface-variant);">保存 WebDAV 配置并同步后，此处将显示云端保留的历史版本</div>"#.to_string()
@@ -1923,17 +2007,17 @@ fn render_settings_webdav_page(app: &UiApp) -> String {
 
             <div class="m3-field">
                 <label class="m3-label">远端存放目录</label>
-                <input id="wd-dir" type="text" class="m3-input" placeholder="/RepairTracker/" value="{dir}" />
+                <input id="wd-dir" type="text" class="m3-input" placeholder="/FixLog/" value="{dir}" />
             </div>
         </section>
 
         <section class="m3-section-card">
-            <h2 class="m3-section-title">自动同步与版本保留策略</h2>
+            <h2 class="m3-section-title">自动同步与版本保留</h2>
 
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-                <div>
-                    <div style="font-size:15px;font-weight:600;">自动同步</div>
-                    <div style="font-size:12.5px;color:var(--md-on-surface-variant);">启动应用及每次保存修改后自动后台同步</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">自动同步</div>
+                    <div class="m3-item-sub">启动及修改后自动后台同步</div>
                 </div>
                 <label class="m3-switch">
                     <input id="wd-autosync" type="checkbox" {auto_chk} />
@@ -1951,7 +2035,7 @@ fn render_settings_webdav_page(app: &UiApp) -> String {
             </div>
 
             <div style="padding:10px 12px;border-radius:12px;background:var(--md-surface-container-low);font-size:12.5px;color:var(--md-on-surface-variant);">
-                <div style="font-weight:600;color:var(--md-on-surface);margin-bottom:2px;">最近同步：{last_time}</div>
+                <div style="font-weight:600;color:var(--md-on-surface);margin-bottom:2px;">当前策略：按时间保留最后 {keep} 份 · 最近同步 {last_time}</div>
                 <div>{last_msg}</div>
             </div>
 
@@ -2004,10 +2088,15 @@ fn render_settings_webdav_page(app: &UiApp) -> String {
 fn render_settings_presets_page(app: &UiApp) -> String {
     let mut c_tags = String::new();
     for (idx, p) in app.settings.content_presets.iter().enumerate() {
+        let p_badge = p
+            .formatted_price_compact()
+            .map(|pr| format!(r#" <span class="m3-chip-price">¥{}</span>"#, pr))
+            .unwrap_or_default();
         c_tags.push_str(&format!(
-            r#"<button type="button" class="m3-chip tonal" data-action="del-content-preset" data-idx="{idx}"><span>{p}</span>{ico_x}</button>"#,
+            r#"<button type="button" class="m3-chip tonal" data-action="del-content-preset" data-idx="{idx}"><span>{p}</span>{pb}{ico_x}</button>"#,
             idx = idx,
-            p = esc(p),
+            p = esc(&p.text),
+            pb = p_badge,
             ico_x = icon("close")
         ));
     }
@@ -2025,19 +2114,20 @@ fn render_settings_presets_page(app: &UiApp) -> String {
     format!(
         r#"
         <section class="m3-section-card">
-            <h2 class="m3-section-title">常用维修内容词条（点击词条可移除）</h2>
+            <h2 class="m3-section-title">常用维修内容与预设单价（点击可移除）</h2>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">{c_tags}</div>
             <div style="display:flex;gap:8px;margin-top:4px;">
-                <input id="new-content-preset" type="text" class="m3-input" style="height:42px;" placeholder="输入新维修词条" />
+                <input id="new-content-preset" type="text" class="m3-input" style="height:42px;flex:1.5;" placeholder="维修内容" />
+                <input id="new-content-price" type="text" inputmode="decimal" class="m3-input" style="height:42px;flex:0.8;" placeholder="单价(选填)" />
                 <button type="button" class="m3-btn-filled" style="height:42px;flex-shrink:0;" data-action="add-content-preset">添加</button>
             </div>
         </section>
 
         <section class="m3-section-card">
-            <h2 class="m3-section-title">常用备注词条（点击词条可移除）</h2>
+            <h2 class="m3-section-title">常用备注词条（点击可移除）</h2>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">{n_tags}</div>
             <div style="display:flex;gap:8px;margin-top:4px;">
-                <input id="new-note-preset" type="text" class="m3-input" style="height:42px;" placeholder="输入新备注词条" />
+                <input id="new-note-preset" type="text" class="m3-input" style="height:42px;" placeholder="备注词条" />
                 <button type="button" class="m3-btn-filled" style="height:42px;flex-shrink:0;" data-action="add-note-preset">添加</button>
             </div>
         </section>
@@ -2049,18 +2139,127 @@ fn render_settings_presets_page(app: &UiApp) -> String {
     )
 }
 
+fn render_recycle_bin_page(app: &UiApp) -> String {
+    let now_ms = js_sys::Date::now() as i64;
+    let keep_days = app.settings.effective_trash_days();
+    let trashed_recs = query_trashed_records(&app.vault.records);
+    let trashed_custs = query_trashed_customers(&app.vault.customers);
+
+    if trashed_recs.is_empty() && trashed_custs.is_empty() {
+        return format!(
+            r#"
+            <div class="m3-empty">
+                <div class="m3-empty-ico">{ico}</div>
+                <h3>回收站为空</h3>
+                <p>删除的记录与客户会在此暂存 {keep_days} 天，期间可随时恢复。</p>
+            </div>
+            "#,
+            ico = icon("delete"),
+            keep_days = keep_days
+        );
+    }
+
+    let mut out = format!(
+        r#"<div style="font-size:12.5px;color:var(--md-on-surface-variant);padding:0 4px;">
+            回收站内条目保留 {keep_days} 天后自动永久清除
+        </div>"#
+    );
+
+    if !trashed_recs.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="m3-group-header">已删除的维修记录 ({})</div><div class="m3-list">"#,
+            trashed_recs.len()
+        ));
+        for r in &trashed_recs {
+            let rem = compute_trash_remaining_days(r.deleted_at, now_ms, keep_days);
+            let del_time = r
+                .deleted_at
+                .map(format_short_md_hm_utc8)
+                .unwrap_or_else(|| "—".to_string());
+            out.push_str(&format!(
+                r#"
+                <article class="m3-card">
+                    <div class="m3-rec-head">
+                        <div class="m3-rec-title-wrap">
+                            <span class="m3-rec-cust">{cust}</span>
+                            <span class="m3-badge room">{rdate}</span>
+                        </div>
+                        <span class="m3-rec-price">¥{price}</span>
+                    </div>
+                    <div class="m3-rec-body">{content}</div>
+                    <div class="m3-rec-timestamps">
+                        <span>删除于 {del_time} · 剩余 {rem} 天</span>
+                        <div class="m3-card-inline-acts">
+                            <button type="button" class="m3-mini-act tonal" data-action="restore-record" data-id="{id}">恢复</button>
+                            <button type="button" class="m3-mini-act" style="color:var(--md-error);" data-action="ask-perm-del-record" data-id="{id}">彻底删除</button>
+                        </div>
+                    </div>
+                </article>
+                "#,
+                cust = esc(&r.customer_display_name()),
+                rdate = esc(&r.repair_date),
+                price = r.formatted_price(),
+                content = esc(&r.repair_content),
+                del_time = esc(&del_time),
+                rem = rem,
+                id = esc(&r.id),
+            ));
+        }
+        out.push_str("</div>");
+    }
+
+    if !trashed_custs.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="m3-group-header">已删除的客户档案 ({})</div><div class="m3-list">"#,
+            trashed_custs.len()
+        ));
+        for c in &trashed_custs {
+            let rem = compute_trash_remaining_days(c.deleted_at, now_ms, keep_days);
+            let del_time = c
+                .deleted_at
+                .map(format_short_md_hm_utc8)
+                .unwrap_or_else(|| "—".to_string());
+            out.push_str(&format!(
+                r#"
+                <article class="m3-card">
+                    <div class="m3-rec-head">
+                        <span class="m3-rec-cust">{title}</span>
+                        <span class="m3-badge room">{phone}</span>
+                    </div>
+                    <div class="m3-rec-timestamps">
+                        <span>删除于 {del_time} · 剩余 {rem} 天</span>
+                        <div class="m3-card-inline-acts">
+                            <button type="button" class="m3-mini-act tonal" data-action="restore-customer" data-cid="{cid}">恢复</button>
+                            <button type="button" class="m3-mini-act" style="color:var(--md-error);" data-action="ask-perm-del-customer" data-cid="{cid}">彻底删除</button>
+                        </div>
+                    </div>
+                </article>
+                "#,
+                title = esc(&c.display_title()),
+                phone = esc(if c.phone.trim().is_empty() { "无电话" } else { c.phone.trim() }),
+                del_time = esc(&del_time),
+                rem = rem,
+                cid = esc(&c.id),
+            ));
+        }
+        out.push_str("</div>");
+    }
+
+    out
+}
+
 fn render_settings_data_page(app: &UiApp) -> String {
-    let deleted_cnt = app
+    let purged_cnt = app
         .vault
         .records
         .iter()
-        .filter(|r| r.is_deleted())
+        .filter(|r| r.is_deleted() && r.purged)
         .count()
         + app
             .vault
             .customers
             .iter()
-            .filter(|c| c.is_deleted())
+            .filter(|c| c.is_deleted() && c.purged)
             .count();
 
     format!(
@@ -2070,24 +2269,24 @@ fn render_settings_data_page(app: &UiApp) -> String {
             <button type="button" class="m3-list-item interactive" data-action="export-all-csv">
                 <div class="m3-item-ico">{ico_dl}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">导出全部记录为 CSV 表格</div>
-                    <div class="m3-item-sub">包含填写时间与修改时间，保存在 Download/FixLog 目录</div>
+                    <div class="m3-item-title">导出全部记录为 CSV</div>
+                    <div class="m3-item-sub">含时间戳 · 存至 Download/FixLog</div>
                 </div>
                 {ico_next}
             </button>
             <button type="button" class="m3-list-item interactive" data-action="export-vault-json">
                 <div class="m3-item-ico">{ico_storage}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">导出完整 JSON 备份包</div>
-                    <div class="m3-item-sub">将所有客户与维修记录保存到手机本地文件</div>
+                    <div class="m3-item-title">导出完整 JSON 备份</div>
+                    <div class="m3-item-sub">保存全部客户与记录到本地</div>
                 </div>
                 {ico_next}
             </button>
             <button type="button" class="m3-list-item interactive" data-action="trigger-import-json">
                 <div class="m3-item-ico">{ico_up}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">从本地 JSON 文件导入合并</div>
-                    <div class="m3-item-sub">选择之前导出的 JSON 备份文件无损合并恢复</div>
+                    <div class="m3-item-title">从本地 JSON 导入合并</div>
+                    <div class="m3-item-sub">选择备份文件无损合并恢复</div>
                 </div>
                 {ico_next}
             </button>
@@ -2097,22 +2296,22 @@ fn render_settings_data_page(app: &UiApp) -> String {
         <div class="m3-settings-group">
             <button type="button" class="m3-list-item interactive" data-action="ask-seed-demo">
                 <div class="m3-item-main">
-                    <div class="m3-item-title">导入示例客户与维修记录</div>
-                    <div class="m3-item-sub">生成 4 位示例客户与 5 条维修记录用于功能体验</div>
+                    <div class="m3-item-title">导入示例数据</div>
+                    <div class="m3-item-sub">添加 4 位示例客户与 5 条记录</div>
                 </div>
                 {ico_next}
             </button>
             <button type="button" class="m3-list-item interactive" data-action="purge-tombstones">
                 <div class="m3-item-main">
-                    <div class="m3-item-title">清理已删除历史缓存</div>
-                    <div class="m3-item-sub">当前可清理 {deleted_cnt} 条已删除同步墓碑记录</div>
+                    <div class="m3-item-title">清理已清除同步缓存</div>
+                    <div class="m3-item-sub">可清理 {purged_cnt} 条历史墓碑</div>
                 </div>
                 {ico_next}
             </button>
             <button type="button" class="m3-list-item interactive" data-action="ask-clear-all">
                 <div class="m3-item-main">
                     <div class="m3-item-title" style="color:var(--md-error);">清空本地全部数据</div>
-                    <div class="m3-item-sub">移除本机存储的所有客户和维修单</div>
+                    <div class="m3-item-sub">移除本机所有客户和维修单</div>
                 </div>
                 {ico_next}
             </button>
@@ -2122,7 +2321,7 @@ fn render_settings_data_page(app: &UiApp) -> String {
         ico_storage = icon("storage"),
         ico_up = icon("upload"),
         ico_next = icon("chevron_right"),
-        deleted_cnt = deleted_cnt,
+        purged_cnt = purged_cnt,
     )
 }
 
@@ -2143,20 +2342,56 @@ fn render_confirm_dialog(app: &UiApp) -> String {
             "放弃修改",
         ),
         ConfirmDialog::DeleteRecord(id) => (
-            "删除维修记录？",
-            "删除后该记录将从列表中移除。",
+            if app.settings.trash_enabled {
+                "移入回收站？"
+            } else {
+                "彻底删除维修记录？"
+            },
+            if app.settings.trash_enabled {
+                "删除后可在回收站内恢复。"
+            } else {
+                "回收站已关闭，删除后将无法恢复。"
+            },
             "confirm-delete-record",
             format!(r#"data-id="{}""#, esc(id)),
             "m3-btn-filled danger sm",
             "删除",
         ),
         ConfirmDialog::DeleteCustomer(cid) => (
-            "删除该客户档案？",
+            if app.settings.trash_enabled {
+                "移入回收站？"
+            } else {
+                "彻底删除客户？"
+            },
             "删除客户档案不会删除其关联的历史维修记录。",
             "confirm-delete-customer",
             format!(r#"data-cid="{}""#, esc(cid)),
             "m3-btn-filled danger sm",
             "删除",
+        ),
+        ConfirmDialog::PermanentDeleteRecord(id) => (
+            "彻底删除该记录？",
+            "彻底删除后无法再从回收站恢复。",
+            "confirm-perm-del-record",
+            format!(r#"data-id="{}""#, esc(id)),
+            "m3-btn-filled danger sm",
+            "彻底删除",
+        ),
+        ConfirmDialog::PermanentDeleteCustomer(cid) => (
+            "彻底删除该客户？",
+            "彻底删除后无法再从回收站恢复。",
+            "confirm-perm-del-customer",
+            format!(r#"data-cid="{}""#, esc(cid)),
+            "m3-btn-filled danger sm",
+            "彻底删除",
+        ),
+        ConfirmDialog::EmptyTrash => (
+            "清空回收站？",
+            "回收站内所有记录和客户都将被永久清除，无法恢复。",
+            "confirm-empty-trash",
+            String::new(),
+            "m3-btn-filled danger sm",
+            "清空",
         ),
         ConfirmDialog::SettleCustomer(cid) => (
             "一键结清账单？",

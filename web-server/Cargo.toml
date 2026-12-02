@@ -2,7 +2,7 @@
 name = "repair-web-server"
 version = "1.0.0"
 edition = "2021"
-description = "修记·维修管家 高性能网页端服务（直接读取/同步 WebDAV 数据，并提供对账看板与内置 WebDAV 端点）"
+description = "FixLog 高性能网页端服务（直接读取/同步 WebDAV 数据，并提供对账看板与内置 WebDAV 端点）"
 
 [dependencies]
 repair-core = { path = "../crates/repair-core" }

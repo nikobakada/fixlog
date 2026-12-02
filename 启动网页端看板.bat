@@ -1,14 +1,21 @@
 @echo off
 chcp 65001 >nul
+title FixLog Web Dashboard
 cd /d "%~dp0"
 echo ==========================================================
-echo   正在启动「修记 · 维修管家」高性能网页端与内置 WebDAV 服务...
+echo   FixLog - Web dashboard and built-in WebDAV server
 echo ==========================================================
-if exist "target\release\repair-web-server.exe" (
-    start "" "http://127.0.0.1:3080"
-    "target\release\repair-web-server.exe"
-) else (
-    echo 首次运行正在编译 Release 高性能版本，请稍候...
-    cargo run -p repair-web-server --release
-)
+if not exist "target\release\repair-web-server.exe" goto build
+goto run
+:build
+echo First run: building release binary, please wait...
+cargo build -p repair-web-server --release
+if errorlevel 1 goto fail
+:run
+start "" "http://127.0.0.1:3080"
+"target\release\repair-web-server.exe"
+goto end
+:fail
+echo Build failed. Please check the Rust toolchain.
+:end
 pause

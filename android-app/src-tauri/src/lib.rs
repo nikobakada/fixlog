@@ -56,6 +56,21 @@ fn delete_record(state: State<'_, AppState>, id: String) -> Result<BootstrapPayl
 }
 
 #[tauri::command]
+fn restore_record(state: State<'_, AppState>, id: String) -> Result<BootstrapPayload, String> {
+    state.store.restore_record(&id)?;
+    Ok(state.snapshot_payload())
+}
+
+#[tauri::command]
+fn permanent_delete_record(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<BootstrapPayload, String> {
+    state.store.permanent_delete_record(&id)?;
+    Ok(state.snapshot_payload())
+}
+
+#[tauri::command]
 fn toggle_record_payment(
     state: State<'_, AppState>,
     id: String,
@@ -84,6 +99,27 @@ fn upsert_customer(
 #[tauri::command]
 fn delete_customer(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.store.delete_customer(&id)
+}
+
+#[tauri::command]
+fn restore_customer(state: State<'_, AppState>, id: String) -> Result<BootstrapPayload, String> {
+    state.store.restore_customer(&id)?;
+    Ok(state.snapshot_payload())
+}
+
+#[tauri::command]
+fn permanent_delete_customer(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<BootstrapPayload, String> {
+    state.store.permanent_delete_customer(&id)?;
+    Ok(state.snapshot_payload())
+}
+
+#[tauri::command]
+fn empty_trash(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    state.store.empty_trash()?;
+    Ok(state.snapshot_payload())
 }
 
 #[tauri::command]
@@ -217,10 +253,15 @@ pub fn run() {
             bootstrap_state,
             upsert_record,
             delete_record,
+            restore_record,
+            permanent_delete_record,
             toggle_record_payment,
             settle_customer_unpaid,
             upsert_customer,
             delete_customer,
+            restore_customer,
+            permanent_delete_customer,
+            empty_trash,
             query_filtered_records,
             save_app_settings,
             save_webdav_settings,

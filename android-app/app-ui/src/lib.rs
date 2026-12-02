@@ -11,13 +11,13 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     Document, Element, Event, FileReader, HtmlElement, HtmlInputElement, HtmlSelectElement,
-    HtmlTextAreaElement,
+    HtmlTextAreaElement, MouseEvent, TouchEvent,
 };
 
 use repair_core::models::{
-    default_content_presets, default_note_presets, format_backup_stamp_utc8, AppSettings,
-    ColorSeed, CustomerType, PaymentStatus, RecordFilter, SyncVault, ThemeMode,
-    UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
+    default_content_presets, default_note_presets, format_backup_stamp_utc8, format_cents_compact,
+    AppSettings, ColorSeed, ContentPreset, CustomerType, PaymentStatus, RecordFilter,
+    RepairRecord, SyncVault, ThemeMode, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 use repair_core::query::query_records;
 use repair_core::sync::{export_records_csv, format_statement_text};
@@ -328,7 +328,7 @@ fn read_webdav_dom(existing: &WebDavConfig) -> WebDavConfig {
         username: input_val("wd-user").trim().to_string(),
         password: input_val("wd-pass"),
         remote_dir: if dir_val.trim().is_empty() {
-            "/RepairTracker/".to_string()
+            "/FixLog/".to_string()
         } else {
             dir_val
         },
@@ -601,6 +601,15 @@ pub fn start_app() {
                         "toggle-confirm-discard" => {
                             let mut next = st.borrow().settings.clone();
                             next.confirm_before_discard = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(true);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
+                        "toggle-trash-enabled" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.trash_enabled = el
                                 .dyn_into::<HtmlInputElement>()
                                 .map(|i| i.checked())
                                 .unwrap_or(true);
@@ -1144,12 +1153,17 @@ pub fn start_app() {
                 }
                 "append-content" => {
                     let val = btn.get_attribute("data-val").unwrap_or_default();
-                    if let Some(el) = doc()
+                    let preset_price: i64 = btn
+                        .get_attribute("data-price")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let content_was_empty = if let Some(el) = doc()
                         .get_element_by_id("form-content")
                         .and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
                     {
                         let cur = el.value();
-                        let next = if cur.trim().is_empty() {
+                        let was_empty = cur.trim().is_empty();
+                        let next = if was_empty {
                             val
                         } else {
                             format!("{}，{}", cur.trim_end_matches('，'), val)
@@ -1158,6 +1172,27 @@ pub fn start_app() {
                         let mut app = st.borrow_mut();
                         app.form.repair_content = next;
                         app.form.dirty = true;
+                        was_empty
+                    } else {
+                        true
+                    };
+
+                    if preset_price > 0 {
+                        if let Some(price_el) = doc()
+                            .get_element_by_id("form-price")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                        {
+                            let cur_txt = price_el.value();
+                            let cur_cents = RepairRecord::parse_price_to_cents(&cur_txt).unwrap_or(0);
+                            let next_cents = if content_was_empty || cur_cents == 0 {
+                                preset_price
+                            } else {
+                                cur_cents.saturating_add(preset_price)
+                            };
+                            let formatted = format_cents_compact(next_cents);
+                            price_el.set_value(&formatted);
+                            st.borrow_mut().form.unit_price_text = formatted;
+                        }
                     }
                 }
                 "append-note" => {
@@ -1475,8 +1510,19 @@ pub fn start_app() {
                         }
                         "presets" => push_subpage(&st, SubPage::SettingsPresets),
                         "data" => push_subpage(&st, SubPage::SettingsData),
+                        "trash" => push_subpage(&st, SubPage::RecycleBin),
                         _ => {}
                     }
+                }
+                "set-trash-days" => {
+                    let days: u32 = btn
+                        .get_attribute("data-days")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(60);
+                    let mut next = st.borrow().settings.clone();
+                    next.trash_retention_days = days;
+                    save_settings_and_refresh(&st, next);
+                    show_toast(&format!("回收站自动清理周期已设为 {} 天", days), false);
                 }
                 "set-def-ctype" => {
                     let val = btn.get_attribute("data-val").unwrap_or_default();
@@ -1526,13 +1572,31 @@ pub fn start_app() {
                     save_settings_and_refresh(&st, next);
                 }
 
-                // 常用快捷词条增删
+                // 常用快捷词条增删（支持预设单价）
                 "add-content-preset" => {
                     let val = input_val("new-content-preset").trim().to_string();
+                    let price_txt = input_val("new-content-price").trim().to_string();
                     if !val.is_empty() {
+                        let price_cents = if price_txt.is_empty() {
+                            None
+                        } else {
+                            match RepairRecord::parse_price_to_cents(&price_txt) {
+                                Ok(c) if c > 0 => Some(c),
+                                Ok(_) => None,
+                                Err(e) => {
+                                    show_toast(&e, true);
+                                    return;
+                                }
+                            }
+                        };
                         let mut next = st.borrow().settings.clone();
-                        if !next.content_presets.contains(&val) {
-                            next.content_presets.push(val);
+                        if let Some(existing) =
+                            next.content_presets.iter_mut().find(|p| p.text == val)
+                        {
+                            existing.price_cents = price_cents;
+                        } else {
+                            next.content_presets
+                                .push(ContentPreset::new(val, price_cents));
                         }
                         save_settings_and_refresh(&st, next);
                     }
@@ -1606,6 +1670,10 @@ pub fn start_app() {
                         let mut app = st.borrow_mut();
                         app.webdav = read_webdav_dom(&app.webdav);
                         app.webdav.max_backups = keep;
+                        app.webdav.last_sync_message = Some(format!(
+                            "已调整策略：下次同步起按时间保留最后 {} 份版本备份",
+                            keep
+                        ));
                         app.webdav.clone()
                     };
                     render_full(&st);
@@ -1812,7 +1880,12 @@ pub fn start_app() {
                                     }
                                 }
                                 render_full(&st_async);
-                                show_toast("已删除维修记录", false);
+                                let msg = if st_async.borrow().settings.trash_enabled {
+                                    "已移入回收站"
+                                } else {
+                                    "已删除维修记录"
+                                };
+                                show_toast(msg, false);
                                 trigger_background_auto_sync(&st_async);
                             }
                             Err(e) => show_toast(&e, true),
@@ -1844,7 +1917,12 @@ pub fn start_app() {
                                     }
                                 }
                                 render_full(&st_async);
-                                show_toast("客户档案已删除", false);
+                                let msg = if st_async.borrow().settings.trash_enabled {
+                                    "客户已移入回收站"
+                                } else {
+                                    "客户档案已删除"
+                                };
+                                show_toast(msg, false);
                                 trigger_background_auto_sync(&st_async);
                             }
                             Err(e) => show_toast(&e, true),
@@ -1931,6 +2009,121 @@ pub fn start_app() {
                         }
                     });
                 }
+                "restore-record" => {
+                    let rid = btn.get_attribute("data-id").unwrap_or_default();
+                    let st_async = st.clone();
+                    spawn_local(async move {
+                        match api_restore_record(&rid).await {
+                            Ok(boot) => {
+                                {
+                                    let mut app = st_async.borrow_mut();
+                                    app.vault = boot.vault;
+                                    app.webdav = boot.webdav;
+                                }
+                                render_full(&st_async);
+                                show_toast("已恢复维修记录", false);
+                                trigger_background_auto_sync(&st_async);
+                            }
+                            Err(e) => show_toast(&e, true),
+                        }
+                    });
+                }
+                "restore-customer" => {
+                    let cid = btn.get_attribute("data-cid").unwrap_or_default();
+                    let st_async = st.clone();
+                    spawn_local(async move {
+                        match api_restore_customer(&cid).await {
+                            Ok(boot) => {
+                                {
+                                    let mut app = st_async.borrow_mut();
+                                    app.vault = boot.vault;
+                                    app.webdav = boot.webdav;
+                                }
+                                render_full(&st_async);
+                                show_toast("已恢复客户档案", false);
+                                trigger_background_auto_sync(&st_async);
+                            }
+                            Err(e) => show_toast(&e, true),
+                        }
+                    });
+                }
+                "ask-perm-del-record" => {
+                    let id = btn.get_attribute("data-id").unwrap_or_default();
+                    st.borrow_mut().confirm_dialog = Some(ConfirmDialog::PermanentDeleteRecord(id));
+                    push_browser_history_if_web();
+                    render_full(&st);
+                }
+                "confirm-perm-del-record" => {
+                    let id = btn.get_attribute("data-id").unwrap_or_default();
+                    let st_async = st.clone();
+                    spawn_local(async move {
+                        match api_permanent_delete_record(&id).await {
+                            Ok(boot) => {
+                                {
+                                    let mut app = st_async.borrow_mut();
+                                    app.vault = boot.vault;
+                                    app.webdav = boot.webdav;
+                                    app.confirm_dialog = None;
+                                }
+                                render_full(&st_async);
+                                show_toast("已彻底删除该记录", false);
+                                trigger_background_auto_sync(&st_async);
+                            }
+                            Err(e) => show_toast(&e, true),
+                        }
+                    });
+                }
+                "ask-perm-del-customer" => {
+                    let cid = btn.get_attribute("data-cid").unwrap_or_default();
+                    st.borrow_mut().confirm_dialog =
+                        Some(ConfirmDialog::PermanentDeleteCustomer(cid));
+                    push_browser_history_if_web();
+                    render_full(&st);
+                }
+                "confirm-perm-del-customer" => {
+                    let cid = btn.get_attribute("data-cid").unwrap_or_default();
+                    let st_async = st.clone();
+                    spawn_local(async move {
+                        match api_permanent_delete_customer(&cid).await {
+                            Ok(boot) => {
+                                {
+                                    let mut app = st_async.borrow_mut();
+                                    app.vault = boot.vault;
+                                    app.webdav = boot.webdav;
+                                    app.confirm_dialog = None;
+                                }
+                                render_full(&st_async);
+                                show_toast("已彻底删除该客户", false);
+                                trigger_background_auto_sync(&st_async);
+                            }
+                            Err(e) => show_toast(&e, true),
+                        }
+                    });
+                }
+                "ask-empty-trash" => {
+                    st.borrow_mut().confirm_dialog = Some(ConfirmDialog::EmptyTrash);
+                    push_browser_history_if_web();
+                    render_full(&st);
+                }
+                "confirm-empty-trash" => {
+                    let st_async = st.clone();
+                    spawn_local(async move {
+                        match api_empty_trash().await {
+                            Ok(boot) => {
+                                {
+                                    let mut app = st_async.borrow_mut();
+                                    app.vault = boot.vault;
+                                    app.webdav = boot.webdav;
+                                    app.confirm_dialog = None;
+                                }
+                                render_full(&st_async);
+                                show_toast("已清空回收站", false);
+                                trigger_background_auto_sync(&st_async);
+                            }
+                            Err(e) => show_toast(&e, true),
+                        }
+                    });
+                }
                 "ask-clear-all" => {
                     st.borrow_mut().confirm_dialog = Some(ConfirmDialog::ClearAllData);
                     push_browser_history_if_web();
@@ -1958,6 +2151,99 @@ pub fn start_app() {
         });
         let _ = root.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref());
         on_click.forget();
+    }
+
+    // 4.5 绑定自研日历左右滑动切换月份手势（兼容移动端触屏滑动与电脑端鼠标拖拽）
+    {
+        let swipe_start: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
+
+        let st_ts = state.clone();
+        let sw_ts = swipe_start.clone();
+        let on_touch_start = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+            let app = st_ts.borrow();
+            if !app.date_picker.open || app.date_picker.ym_grid_open {
+                return;
+            }
+            if let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                if target.closest("#dp-swipe-area").ok().flatten().is_some() {
+                    if let Some(touch) = ev.touches().item(0) {
+                        *sw_ts.borrow_mut() =
+                            Some((touch.client_x() as f64, touch.client_y() as f64));
+                    }
+                }
+            }
+        });
+        let _ = root
+            .add_event_listener_with_callback("touchstart", on_touch_start.as_ref().unchecked_ref());
+        on_touch_start.forget();
+
+        let st_te = state.clone();
+        let sw_te = swipe_start.clone();
+        let on_touch_end = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+            let Some((sx, sy)) = sw_te.borrow_mut().take() else {
+                return;
+            };
+            let Some(touch) = ev.changed_touches().item(0) else {
+                return;
+            };
+            let dx = touch.client_x() as f64 - sx;
+            let dy = touch.client_y() as f64 - sy;
+            if dx.abs() >= 42.0 && dx.abs() > dy.abs() * 1.15 {
+                let delta = if dx < 0.0 { 1 } else { -1 };
+                {
+                    let mut app = st_te.borrow_mut();
+                    if app.date_picker.open && !app.date_picker.ym_grid_open {
+                        app.date_picker.step_month(delta);
+                    }
+                }
+                render_full(&st_te);
+            }
+        });
+        let _ =
+            root.add_event_listener_with_callback("touchend", on_touch_end.as_ref().unchecked_ref());
+        on_touch_end.forget();
+
+        // 桌面端鼠标水平拖拽切月支持
+        let drag_start: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
+        let st_md = state.clone();
+        let dr_md = drag_start.clone();
+        let on_mouse_down = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let app = st_md.borrow();
+            if !app.date_picker.open || app.date_picker.ym_grid_open {
+                return;
+            }
+            if let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                if target.closest("#dp-swipe-area").ok().flatten().is_some() {
+                    *dr_md.borrow_mut() = Some((ev.client_x() as f64, ev.client_y() as f64));
+                }
+            }
+        });
+        let _ = root
+            .add_event_listener_with_callback("mousedown", on_mouse_down.as_ref().unchecked_ref());
+        on_mouse_down.forget();
+
+        let st_mu = state.clone();
+        let dr_mu = drag_start.clone();
+        let on_mouse_up = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some((sx, sy)) = dr_mu.borrow_mut().take() else {
+                return;
+            };
+            let dx = ev.client_x() as f64 - sx;
+            let dy = ev.client_y() as f64 - sy;
+            if dx.abs() >= 48.0 && dx.abs() > dy.abs() * 1.2 {
+                let delta = if dx < 0.0 { 1 } else { -1 };
+                {
+                    let mut app = st_mu.borrow_mut();
+                    if app.date_picker.open && !app.date_picker.ym_grid_open {
+                        app.date_picker.step_month(delta);
+                    }
+                }
+                render_full(&st_mu);
+            }
+        });
+        let _ =
+            root.add_event_listener_with_callback("mouseup", on_mouse_up.as_ref().unchecked_ref());
+        on_mouse_up.forget();
     }
 
     // 5. 启动加载本地快照，并在开启自动同步时自动执行一次静默同步
