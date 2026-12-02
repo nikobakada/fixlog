@@ -6,12 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::models::{
-    Customer, CustomerType, PaymentStatus, RecordFilter, RepairRecord, StatsSummary, SyncVault,
-    UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
+    AppSettings, Customer, CustomerType, PaymentStatus, RecordFilter, RepairRecord, StatsSummary,
+    SyncVault, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 use crate::query::{
     compute_stats, customer_recent_rooms, find_matching_customer, query_customers, query_records,
 };
+use crate::sync::merge_vaults;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -24,6 +25,7 @@ pub fn now_ms() -> i64 {
 struct StoreInner {
     vault: SyncVault,
     webdav: WebDavConfig,
+    settings: AppSettings,
 }
 
 /// 线程安全、支持原子写盘与断电保护备份的本地存储引擎
@@ -41,6 +43,7 @@ impl LocalStore {
         let vault_path = dir.join("repair_data.json");
         let bak_path = dir.join("repair_data.bak.json");
         let cfg_path = dir.join("webdav_config.json");
+        let settings_path = dir.join("app_settings.json");
 
         let mut vault: SyncVault = if vault_path.exists() {
             match fs::read_to_string(&vault_path)
@@ -63,7 +66,7 @@ impl LocalStore {
             r.normalize_price();
         }
 
-        let webdav: WebDavConfig = if cfg_path.exists() {
+        let mut webdav: WebDavConfig = if cfg_path.exists() {
             fs::read_to_string(&cfg_path)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
@@ -71,10 +74,26 @@ impl LocalStore {
         } else {
             WebDavConfig::default()
         };
+        if webdav.max_backups == 0 {
+            webdav.max_backups = 3;
+        }
+
+        let settings: AppSettings = if settings_path.exists() {
+            fs::read_to_string(&settings_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            AppSettings::default()
+        };
 
         Ok(Self {
             data_dir: dir,
-            inner: Arc::new(RwLock::new(StoreInner { vault, webdav })),
+            inner: Arc::new(RwLock::new(StoreInner {
+                vault,
+                webdav,
+                settings,
+            })),
         })
     }
 
@@ -123,6 +142,23 @@ impl LocalStore {
         Ok(())
     }
 
+    fn persist_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        let path = self.data_dir.join("app_settings.json");
+        let tmp = self.data_dir.join("app_settings.tmp.json");
+        let json = serde_json::to_string_pretty(settings)
+            .map_err(|e| format!("序列化应用设置失败: {}", e))?;
+        fs::write(&tmp, json.as_bytes())
+            .map_err(|e| format!("写入应用临时设置失败: {}", e))?;
+        fs::rename(&tmp, &path)
+            .or_else(|_| {
+                fs::copy(&tmp, &path)?;
+                let _ = fs::remove_file(&tmp);
+                Ok::<(), std::io::Error>(())
+            })
+            .map_err(|e| format!("保存应用设置失败: {}", e))?;
+        Ok(())
+    }
+
     pub fn get_vault_snapshot(&self) -> SyncVault {
         let guard = self.inner.read().unwrap();
         guard.vault.clone()
@@ -138,6 +174,14 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn import_and_merge_vault(&self, incoming: SyncVault, source: &str) -> Result<usize, String> {
+        let local = self.get_vault_snapshot();
+        let merged = merge_vaults(&local, Some(&incoming), now_ms(), source);
+        let pulled = merged.pulled_updates;
+        self.replace_vault(merged.merged_vault)?;
+        Ok(pulled)
+    }
+
     pub fn get_webdav_config(&self) -> WebDavConfig {
         let guard = self.inner.read().unwrap();
         guard.webdav.clone()
@@ -147,10 +191,36 @@ impl LocalStore {
         cfg.server_url = cfg.server_url.trim().to_string();
         cfg.username = cfg.username.trim().to_string();
         cfg.remote_dir = cfg.effective_remote_dir();
+        cfg.max_backups = cfg.effective_max_backups();
         self.persist_config(&cfg)?;
         let mut guard = self.inner.write().unwrap();
         guard.webdav = cfg.clone();
         Ok(cfg)
+    }
+
+    pub fn get_app_settings(&self) -> AppSettings {
+        let guard = self.inner.read().unwrap();
+        guard.settings.clone()
+    }
+
+    pub fn save_app_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
+        settings.shop_name = settings.shop_name.trim().to_string();
+        settings.content_presets = settings
+            .content_presets
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        settings.note_presets = settings
+            .note_presets
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.persist_settings(&settings)?;
+        let mut guard = self.inner.write().unwrap();
+        guard.settings = settings.clone();
+        Ok(settings)
     }
 
     pub fn update_sync_status(&self, synced_at: Option<i64>, message: String) -> Result<(), String> {
@@ -192,11 +262,12 @@ impl LocalStore {
             return Err("请至少填写客户姓名、手机号或公司名称中的一项".to_string());
         }
 
-        let effective_type = if !company_name.is_empty() && input.customer_type == CustomerType::Personal && name.is_empty() {
-            CustomerType::Company
-        } else {
-            input.customer_type
-        };
+        let effective_type =
+            if !company_name.is_empty() && input.customer_type == CustomerType::Personal && name.is_empty() {
+                CustomerType::Company
+            } else {
+                input.customer_type
+            };
 
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
@@ -214,14 +285,20 @@ impl LocalStore {
                 existing.deleted_at = None;
                 let updated = existing.clone();
 
-                // 同步刷新关联维修记录中的冗余客户快照，保证修改客户手机号/公司名后仍可准确检索历史记录
+                // 仅当客户核心快照字段实际变化时，同步刷新关联维修记录中的冗余客户快照
                 for rec in guard.vault.records.iter_mut() {
                     if rec.customer_id == updated.id && !rec.is_deleted() {
-                        rec.customer_type = updated.customer_type;
-                        rec.customer_name = updated.name.clone();
-                        rec.customer_phone = updated.phone.clone();
-                        rec.company_name = updated.company_name.clone();
-                        rec.updated_at = ts;
+                        let changed = rec.customer_type != updated.customer_type
+                            || rec.customer_name != updated.name
+                            || rec.customer_phone != updated.phone
+                            || rec.company_name != updated.company_name;
+                        if changed {
+                            rec.customer_type = updated.customer_type;
+                            rec.customer_name = updated.name.clone();
+                            rec.customer_phone = updated.phone.clone();
+                            rec.company_name = updated.company_name.clone();
+                            rec.updated_at = ts;
+                        }
                     }
                 }
                 updated
@@ -292,7 +369,7 @@ impl LocalStore {
     pub fn upsert_record(&self, input: UpsertRecordInput) -> Result<RepairRecord, String> {
         let repair_date = input.repair_date.trim().to_string();
         if repair_date.is_empty() {
-            return Err("请选择或填写维修日期".to_string());
+            return Err("请选择维修日期".to_string());
         }
         let repair_content = input.repair_content.trim().to_string();
         if repair_content.is_empty() {
@@ -322,7 +399,6 @@ impl LocalStore {
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
 
-        // 解析或自动归档客户，使每次维修都能顺滑沉淀到客户库
         let resolved_customer_id = if let Some(cid) = input
             .customer_id
             .as_ref()
@@ -420,6 +496,9 @@ impl LocalStore {
                 existing.unit_price = unit_price;
                 existing.notes = notes;
                 existing.payment_status = input.payment_status;
+                if existing.created_at <= 0 {
+                    existing.created_at = ts;
+                }
                 existing.updated_at = ts;
                 existing.deleted_at = None;
                 existing.clone()
@@ -497,6 +576,30 @@ impl LocalStore {
         Ok(updated)
     }
 
+    /// 批量将某位客户名下所有“待结账”记录标记为“已结清”
+    pub fn settle_customer_unpaid(&self, customer_id: &str) -> Result<usize, String> {
+        let ts = now_ms();
+        let mut count = 0usize;
+        let mut guard = self.inner.write().unwrap();
+        for rec in guard.vault.records.iter_mut() {
+            if !rec.is_deleted()
+                && rec.customer_id == customer_id
+                && rec.payment_status == PaymentStatus::Unpaid
+            {
+                rec.payment_status = PaymentStatus::Paid;
+                rec.updated_at = ts;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            guard.vault.updated_at = ts;
+            let snapshot = guard.vault.clone();
+            drop(guard);
+            self.persist_vault(&snapshot)?;
+        }
+        Ok(count)
+    }
+
     pub fn delete_record(&self, record_id: &str) -> Result<(), String> {
         let ts = now_ms();
         let mut guard = self.inner.write().unwrap();
@@ -514,6 +617,35 @@ impl LocalStore {
         self.persist_vault(&snapshot)
     }
 
+    /// 清理已软删除的历史墓碑数据
+    pub fn purge_deleted_tombstones(&self) -> Result<usize, String> {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.vault.customers.len() + guard.vault.records.len();
+        guard.vault.customers.retain(|c| !c.is_deleted());
+        guard.vault.records.retain(|r| !r.is_deleted());
+        let after = guard.vault.customers.len() + guard.vault.records.len();
+        let removed = before.saturating_sub(after);
+        if removed > 0 {
+            guard.vault.updated_at = now_ms();
+            let snapshot = guard.vault.clone();
+            drop(guard);
+            self.persist_vault(&snapshot)?;
+        }
+        Ok(removed)
+    }
+
+    /// 清空全部本地数据（重置为空库）
+    pub fn clear_all_local_data(&self) -> Result<(), String> {
+        let empty = SyncVault {
+            schema_version: 1,
+            updated_at: now_ms(),
+            device_source: "local-reset".to_string(),
+            customers: Vec::new(),
+            records: Vec::new(),
+        };
+        self.replace_vault(empty)
+    }
+
     pub fn compute_stats(
         &self,
         filter: Option<&RecordFilter>,
@@ -528,7 +660,7 @@ impl LocalStore {
         }
     }
 
-    /// 一键填充真实场景的示例数据（包含公司客户与个人家电维修记录），方便快速体验检索与对账
+    /// 一键填充示例数据
     pub fn seed_sample_data(&self) -> Result<usize, String> {
         let c1 = self.upsert_customer(UpsertCustomerInput {
             id: None,
@@ -538,7 +670,7 @@ impl LocalStore {
             company_name: "星辰数智科技有限公司".to_string(),
             default_room: "302会议室".to_string(),
             address: "高新科技园A座3楼".to_string(),
-            notes: "每月月底统一对账结款".to_string(),
+            notes: "月底统一对账结款".to_string(),
         })?;
 
         let c2 = self.upsert_customer(UpsertCustomerInput {

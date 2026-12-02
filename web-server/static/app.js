@@ -286,6 +286,8 @@
 
                 const payCls = r.payment_status === "unpaid" ? "status-pill unpaid" : "status-pill paid";
                 const payTxt = r.payment_status === "unpaid" ? "待结账" : "已结清";
+                const fmtTs = (ms) => ms > 0 ? new Date(ms).toLocaleString("zh-CN", { hour12: false }).slice(0, 16) : "—";
+                const tsSub = `<div class="cust-cell-sub" style="font-size:11px;color:#94a3b8;margin-top:3px;">填写 ${fmtTs(r.created_at)}${r.updated_at > (r.created_at || 0) + 1000 ? " · 修改 " + fmtTs(r.updated_at) : ""}</div>`;
 
                 rowsHtml += `
                     <tr>
@@ -299,7 +301,7 @@
                         </td>
                         <td style="font-variant-numeric: tabular-nums;">${esc(r.customer_phone || "—")}</td>
                         <td>${roomHtml}</td>
-                        <td style="font-weight: 600;">${esc(r.repair_content)}</td>
+                        <td><div style="font-weight: 600;">${esc(r.repair_content)}</div>${tsSub}</td>
                         <td class="price-cell">¥${formatCents(r.unit_price_cents)}</td>
                         <td style="text-align: center;">
                             <button class="${payCls}" data-act="toggle-pay" data-id="${esc(r.id)}" title="点击切换已结清/待结账">
@@ -472,6 +474,7 @@
             password: $("wd-password").value,
             remote_dir: $("wd-remote-dir").value.trim() || "/RepairTracker/",
             auto_sync: $("wd-auto-sync").checked,
+            max_backups: state.webdav.max_backups || 3,
             last_sync_at: state.webdav.last_sync_at,
             last_sync_message: state.webdav.last_sync_message,
         };

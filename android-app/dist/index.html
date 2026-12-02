@@ -1,18 +1,19 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="system" data-palette="blue">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#1e40af" />
-    <title>修记 · 维修管家 (Rust Android)</title>
+    <meta id="meta-theme-color" name="theme-color" content="#F8F9FF" />
+    <title>修记</title>
     <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-    <div id="toast-host" class="toast-host" aria-live="polite"></div>
-    <div id="app-root" class="app-shell">
-        <div class="boot-loading">
-            <div class="boot-spinner"></div>
-            <p>正在启动 Rust 维修引擎...</p>
+    <input type="file" id="hidden-json-file-input" accept=".json,application/json" style="display:none;" />
+    <div id="toast-host" class="m3-snackbar-host" aria-live="polite"></div>
+    <div id="app-root" class="m3-app-shell">
+        <div class="m3-boot-screen">
+            <div class="m3-boot-ring"></div>
+            <span>正在加载...</span>
         </div>
     </div>
     <script type="module">
@@ -21,7 +22,7 @@
             console.error('Failed to init Rust WASM UI:', err);
             const root = document.getElementById('app-root');
             if (root) {
-                root.innerHTML = `<div style="padding:24px;text-align:center;color:#ef4444;">启动模块加载失败: ${err}</div>`;
+                root.innerHTML = `<div style="padding:32px;text-align:center;color:#BA1A1A;">模块初始化失败: ${err}</div>`;
             }
         });
     </script>

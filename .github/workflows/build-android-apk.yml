@@ -70,20 +70,35 @@ jobs:
           mkdir -p android-app/dist/pkg
           wasm-bindgen --target web --out-dir android-app/dist/pkg target/wasm32-unknown-unknown/release/repair_android_ui.wasm
 
-      - name: Initialize Tauri v2 Android Project & Patch App Name + HTTP WebDAV
+      - name: Initialize Tauri v2 Android Project & Patch Native MainActivity + Manifest
         working-directory: android-app/src-tauri
         run: |
           tauri android init --ci --skip-targets-install
           cp icons/icon.png /tmp/app-icon.png
           tauri icon /tmp/app-icon.png
+
+          MAIN_KT=$(find gen/android/app/src/main/java -name "MainActivity.kt" -type f | head -n 1)
+          if [ -n "$MAIN_KT" ]; then
+            echo "Patching native MainActivity.kt at $MAIN_KT"
+            PKG_LINE=$(grep -m 1 '^package ' "$MAIN_KT" || echo "package com.xiuji.repairtracker")
+            {
+              echo "$PKG_LINE"
+              tail -n +2 android-template/MainActivity.kt
+            } > "$MAIN_KT"
+          fi
+
           STRINGS_XML="gen/android/app/src/main/res/values/strings.xml"
           if [ -f "$STRINGS_XML" ]; then
-            sed -i 's|>RepairTracker<|>修记·维修管家<|g' "$STRINGS_XML"
+            sed -i 's|>RepairTracker<|>修记<|g' "$STRINGS_XML"
           fi
+
           MANIFEST_XML="gen/android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST_XML" ]; then
             if ! grep -q "usesCleartextTraffic" "$MANIFEST_XML"; then
               sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST_XML"
+            fi
+            if ! grep -q "android.intent.action.DIAL" "$MANIFEST_XML"; then
+              sed -i 's|</manifest>|  <queries><intent><action android:name="android.intent.action.DIAL" /><data android:scheme="tel" /></intent></queries>\n</manifest>|' "$MANIFEST_XML"
             fi
           fi
 
@@ -137,6 +152,6 @@ jobs:
             gh release upload v1.0.0-latest release-apk/fixlog_v1.0.0_arm64.apk --clobber
           else
             gh release create v1.0.0-latest release-apk/fixlog_v1.0.0_arm64.apk \
-              --title "FixLog 维修记录 Android APK (v1.0.0)" \
-              --notes "基于 Rust 开发的安卓维修记录与客户管理应用（含 WebDAV 云同步），已完成安卓签名，下载即可直接安装。"
+              --title "FixLog 修记 Android APK (Material Design 3)" \
+              --notes "基于 Rust 开发的安卓维修记录与客户对账应用（Material Design 3 界面、自研快捷日历、WebDAV 自动同步保留最新3份版本备份）。"
           fi

@@ -3,17 +3,19 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Headers, Request, RequestInit, RequestMode, Response};
+use web_sys::{Headers, HtmlElement, Request, RequestInit, RequestMode, Response};
 
 use repair_core::models::{
-    Customer, RecordFilter, SyncReport, SyncVault, UpsertCustomerInput, UpsertRecordInput,
-    WebDavConfig,
+    AppSettings, Customer, RecordFilter, RemoteBackupInfo, SyncReport, SyncVault,
+    UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapPayload {
     pub vault: SyncVault,
     pub webdav: WebDavConfig,
+    #[serde(default)]
+    pub settings: AppSettings,
 }
 
 #[derive(Debug, Deserialize)]
@@ -23,13 +25,169 @@ struct ApiEnvelope<T> {
     pub error: Option<String>,
 }
 
-/// 检测当前是否运行在 Tauri v2 原生宿主（Android APK / 桌面端）中
+/// 检测当前是否运行在 Tauri v2 原生宿主中
 pub fn is_tauri_runtime() -> bool {
     let Some(win) = web_sys::window() else {
         return false;
     };
     let tauri_obj = js_sys::Reflect::get(&win, &JsValue::from_str("__TAURI__")).ok();
-    tauri_obj.map_or(false, |v| !v.is_undefined() && !v.is_null())
+    tauri_obj.is_some_and(|v| !v.is_undefined() && !v.is_null())
+}
+
+fn get_native_bridge() -> Option<JsValue> {
+    let win = web_sys::window()?;
+    let bridge = js_sys::Reflect::get(&win, &JsValue::from_str("FixLogNative")).ok()?;
+    if bridge.is_undefined() || bridge.is_null() {
+        None
+    } else {
+        Some(bridge)
+    }
+}
+
+/// 跨端安全拨号：在安卓 APK 中直接通过原生 `Intent.ACTION_DIAL` 调起系统拨号盘，绝不用网页打开 `tel:xxx/`
+pub fn platform_dial_phone(raw_phone: &str) -> Result<String, String> {
+    let cleaned: String = raw_phone
+        .chars()
+        .filter(|c| {
+            c.is_ascii_digit()
+                || matches!(*c, '+' | '*' | '#' | ',' | ';' | '-')
+        })
+        .collect();
+
+    if cleaned.is_empty() {
+        return Err("电话号码为空".to_string());
+    }
+
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) = js_sys::Reflect::get(&bridge, &JsValue::from_str("dialPhone")) {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                let res = func
+                    .call1(&bridge, &JsValue::from_str(&cleaned))
+                    .unwrap_or(JsValue::FALSE);
+                if res.as_bool().unwrap_or(false) {
+                    return Ok(format!("正在调起拨号：{}", cleaned));
+                }
+            }
+        }
+    }
+
+    // 若在电脑桌面预览或未注入原生桥接，绝不在 Tauri WebView 内导航 tel:，改为复制号码并在普通手机浏览器下安全唤起
+    let _ = platform_copy_text("客户电话", &cleaned);
+    if !is_tauri_runtime() {
+        if let Some(win) = web_sys::window() {
+            let ua = win
+                .navigator()
+                .user_agent()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if ua.contains("mobile") || ua.contains("android") || ua.contains("iphone") {
+                let _ = win
+                    .location()
+                    .set_href(&format!("tel:{}", cleaned));
+                return Ok(format!("正在拨号：{}", cleaned));
+            }
+        }
+    }
+    Ok(format!("已复制电话号码：{}", cleaned))
+}
+
+/// 跨端复制到系统剪贴板
+pub fn platform_copy_text(label: &str, text: &str) -> bool {
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) = js_sys::Reflect::get(&bridge, &JsValue::from_str("copyText")) {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                if func
+                    .call2(
+                        &bridge,
+                        &JsValue::from_str(label),
+                        &JsValue::from_str(text),
+                    )
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if let Some(win) = web_sys::window() {
+        let clip = win.navigator().clipboard();
+        let _ = clip.write_text(text);
+        return true;
+    }
+    false
+}
+
+/// 跨端调起安卓原生分享面板（在桌面浏览器降级为复制到剪贴板）
+pub fn platform_share_text(title: &str, text: &str) -> bool {
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) = js_sys::Reflect::get(&bridge, &JsValue::from_str("shareText")) {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                if let Ok(res) = func.call2(
+                    &bridge,
+                    &JsValue::from_str(title),
+                    &JsValue::from_str(text),
+                ) {
+                    if res.as_bool().unwrap_or(false) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    let _ = platform_copy_text(title, text);
+    false
+}
+
+/// 跨端导出文件：在安卓端直接写入系统 `Download/FixLog/` 目录，在网页端触发浏览器下载
+pub fn platform_save_export_file(
+    filename: &str,
+    mime_type: &str,
+    content: &str,
+) -> Result<String, String> {
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) =
+            js_sys::Reflect::get(&bridge, &JsValue::from_str("saveToDownloads"))
+        {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                if let Ok(res) = func.call3(
+                    &bridge,
+                    &JsValue::from_str(filename),
+                    &JsValue::from_str(mime_type),
+                    &JsValue::from_str(content),
+                ) {
+                    if let Some(s) = res.as_string() {
+                        if let Some(path) = s.strip_prefix("OK:") {
+                            return Ok(format!("已保存至手机目录：{}", path));
+                        } else if let Some(err) = s.strip_prefix("ERR:") {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 浏览器预览端 Blob 下载
+    let parts = js_sys::Array::new();
+    parts.push(&JsValue::from_str(content));
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type(mime_type);
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &bag)
+        .map_err(|_| "创建导出文件失败".to_string())?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "生成下载链接失败".to_string())?;
+    if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+        if let Ok(a) = d.create_element("a") {
+            let _ = a.set_attribute("href", &url);
+            let _ = a.set_attribute("download", filename);
+            if let Some(html_a) = a.dyn_ref::<HtmlElement>() {
+                html_a.click();
+            }
+        }
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(format!("已导出文件：{}", filename))
 }
 
 async fn tauri_invoke<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
@@ -48,13 +206,11 @@ async fn tauri_invoke<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) ->
 
     let promise: js_sys::Promise = invoke_fn
         .call2(&core, &JsValue::from_str(cmd), &args_js)
-        .map_err(|e| js_err_to_string(e))?
+        .map_err(js_err_to_string)?
         .dyn_into()
         .map_err(|_| "返回值不是 Promise".to_string())?;
 
-    let result_js = JsFuture::from(promise)
-        .await
-        .map_err(|e| js_err_to_string(e))?;
+    let result_js = JsFuture::from(promise).await.map_err(js_err_to_string)?;
 
     let json_str: String = js_sys::JSON::stringify(&result_js)
         .map_err(|_| "序列化响应结果失败".to_string())?
@@ -99,7 +255,7 @@ async fn http_json<B: Serialize, R: DeserializeOwned>(
 
     let text_js = JsFuture::from(resp.text().map_err(|_| "读取响应体失败".to_string())?)
         .await
-        .map_err(|e| js_err_to_string(e))?;
+        .map_err(js_err_to_string)?;
     let text = text_js.as_string().unwrap_or_default();
 
     let env: ApiEnvelope<R> = serde_json::from_str(&text)
@@ -141,6 +297,11 @@ struct IdWrapper<'a> {
 }
 
 #[derive(Serialize)]
+struct FilenameWrapper<'a> {
+    filename: &'a str,
+}
+
+#[derive(Serialize)]
 struct ConfigWrapper<'a> {
     config: &'a WebDavConfig,
 }
@@ -148,6 +309,16 @@ struct ConfigWrapper<'a> {
 #[derive(Serialize)]
 struct OptionalConfigWrapper<'a> {
     config: Option<&'a WebDavConfig>,
+}
+
+#[derive(Serialize)]
+struct SettingsWrapper<'a> {
+    settings: &'a AppSettings,
+}
+
+#[derive(Serialize)]
+struct VaultWrapper<'a> {
+    vault: &'a SyncVault,
 }
 
 #[derive(Serialize)]
@@ -175,12 +346,8 @@ pub async fn api_delete_record(id: &str) -> Result<BootstrapPayload, String> {
     if is_tauri_runtime() {
         tauri_invoke("delete_record", &IdWrapper { id }).await
     } else {
-        http_json::<EmptyArgs, BootstrapPayload>(
-            "DELETE",
-            &format!("/api/records/{}", id),
-            None,
-        )
-        .await
+        http_json::<EmptyArgs, BootstrapPayload>("DELETE", &format!("/api/records/{}", id), None)
+            .await
     }
 }
 
@@ -191,6 +358,19 @@ pub async fn api_toggle_payment(id: &str) -> Result<BootstrapPayload, String> {
         http_json::<EmptyArgs, BootstrapPayload>(
             "POST",
             &format!("/api/records/{}/toggle-payment", id),
+            None,
+        )
+        .await
+    }
+}
+
+pub async fn api_settle_customer_unpaid(id: &str) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("settle_customer_unpaid", &IdWrapper { id }).await
+    } else {
+        http_json::<EmptyArgs, BootstrapPayload>(
+            "POST",
+            &format!("/api/customers/{}/settle-unpaid", id),
             None,
         )
         .await
@@ -220,6 +400,14 @@ pub async fn api_delete_customer(id: &str) -> Result<(), String> {
     }
 }
 
+pub async fn api_save_settings(settings: &AppSettings) -> Result<AppSettings, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("save_app_settings", &SettingsWrapper { settings }).await
+    } else {
+        http_json("POST", "/api/settings", Some(settings)).await
+    }
+}
+
 pub async fn api_save_webdav(config: &WebDavConfig) -> Result<WebDavConfig, String> {
     if is_tauri_runtime() {
         tauri_invoke("save_webdav_settings", &ConfigWrapper { config }).await
@@ -241,6 +429,59 @@ pub async fn api_sync_webdav(config: Option<&WebDavConfig>) -> Result<SyncReport
         tauri_invoke("sync_webdav_now", &OptionalConfigWrapper { config }).await
     } else {
         http_json("POST", "/api/webdav/sync", config).await
+    }
+}
+
+pub async fn api_list_webdav_backups() -> Result<Vec<RemoteBackupInfo>, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("list_webdav_backups", &EmptyArgs {}).await
+    } else {
+        http_json::<EmptyArgs, Vec<RemoteBackupInfo>>("GET", "/api/webdav/backups", None).await
+    }
+}
+
+pub async fn api_create_webdav_backup() -> Result<Vec<RemoteBackupInfo>, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("create_webdav_backup_now", &EmptyArgs {}).await
+    } else {
+        http_json("POST", "/api/webdav/backup-now", Some(&EmptyArgs {})).await
+    }
+}
+
+pub async fn api_restore_webdav_backup(filename: &str) -> Result<SyncReport, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("restore_webdav_backup", &FilenameWrapper { filename }).await
+    } else {
+        http_json(
+            "POST",
+            "/api/webdav/restore",
+            Some(&FilenameWrapper { filename }),
+        )
+        .await
+    }
+}
+
+pub async fn api_import_vault(vault: &SyncVault) -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("import_vault_json", &VaultWrapper { vault }).await
+    } else {
+        http_json("POST", "/api/vault/import", Some(vault)).await
+    }
+}
+
+pub async fn api_purge_tombstones() -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("purge_tombstones", &EmptyArgs {}).await
+    } else {
+        http_json("POST", "/api/data/purge", Some(&EmptyArgs {})).await
+    }
+}
+
+pub async fn api_clear_all_data() -> Result<BootstrapPayload, String> {
+    if is_tauri_runtime() {
+        tauri_invoke("clear_all_data", &EmptyArgs {}).await
+    } else {
+        http_json("POST", "/api/data/clear", Some(&EmptyArgs {})).await
     }
 }
 

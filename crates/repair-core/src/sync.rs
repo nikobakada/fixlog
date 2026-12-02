@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use crate::models::{Customer, RepairRecord, SyncVault};
+use crate::models::{
+    format_datetime_utc8, Customer, PaymentStatus, RepairRecord, SyncVault,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct MergeResult {
@@ -12,7 +14,6 @@ pub struct MergeResult {
 }
 
 /// 基于实体级 Last-Write-Wins (`updated_at`) 与软删除墓碑 (`deleted_at`) 的双向无损合并算法
-/// 即使手机离线记了 5 单、电脑端或另一台手机同时改了 2 单，同步时也能逐条无冲突合并，绝不互相覆盖丢单！
 pub fn merge_vaults(
     local: &SyncVault,
     remote: Option<&SyncVault>,
@@ -126,9 +127,11 @@ pub fn merge_vaults(
     }
 }
 
-/// 导出维修记录为带 UTF-8 BOM 的 CSV 文本（Excel 双击直接打开不乱码，方便给公司客户发对账单）
+/// 导出维修记录为带 UTF-8 BOM 的 CSV 文本（含填写时间与修改时间）
 pub fn export_records_csv(records: &[RepairRecord]) -> String {
-    let mut out = String::from("\u{FEFF}维修日期,客户类型,公司名称,客户姓名,手机号,房间号,维修内容,单价(元),结算状态,备注\r\n");
+    let mut out = String::from(
+        "\u{FEFF}维修日期,客户类型,公司名称,客户姓名,手机号,房间号,维修内容,单价(元),结算状态,备注,填写时间,修改时间\r\n",
+    );
     for r in records {
         if r.is_deleted() {
             continue;
@@ -144,9 +147,67 @@ pub fn export_records_csv(records: &[RepairRecord]) -> String {
             csv_escape(&r.formatted_price()),
             csv_escape(r.payment_status.label()),
             csv_escape(&r.notes),
+            csv_escape(&format_datetime_utc8(r.created_at, true)),
+            csv_escape(&format_datetime_utc8(r.updated_at, true)),
         ];
         out.push_str(&cols.join(","));
         out.push_str("\r\n");
+    }
+    out
+}
+
+/// 生成可直接复制发送给客户的文字对账单明细
+pub fn format_statement_text(
+    records: &[RepairRecord],
+    header_title: &str,
+    shop_name: &str,
+) -> String {
+    let active: Vec<&RepairRecord> = records.iter().filter(|r| !r.is_deleted()).collect();
+    let mut out = String::new();
+    let title = if header_title.trim().is_empty() {
+        "维修对账明细".to_string()
+    } else {
+        format!("【{}】维修对账明细", header_title.trim())
+    };
+    out.push_str(&title);
+    out.push('\n');
+    if !shop_name.trim().is_empty() {
+        out.push_str(&format!("服务方：{}\n", shop_name.trim()));
+    }
+    out.push_str("────────────────\n");
+
+    let mut total_cents = 0i64;
+    let mut unpaid_cents = 0i64;
+    for (idx, r) in active.iter().enumerate() {
+        total_cents += r.unit_price_cents;
+        if r.payment_status == PaymentStatus::Unpaid {
+            unpaid_cents += r.unit_price_cents;
+        }
+        let room_part = if r.room_number.trim().is_empty() {
+            String::new()
+        } else {
+            format!("[{}] ", r.room_number.trim())
+        };
+        out.push_str(&format!(
+            "{}. {} {}{}  ¥{} ({})\n",
+            idx + 1,
+            r.repair_date,
+            room_part,
+            r.repair_content.trim(),
+            r.formatted_price(),
+            r.payment_status.label()
+        ));
+    }
+
+    out.push_str("────────────────\n");
+    let format_yuan = |c: i64| format!("{}.{:02}", c / 100, (c % 100).abs());
+    out.push_str(&format!(
+        "共 {} 单 · 合计 ¥{}",
+        active.len(),
+        format_yuan(total_cents)
+    ));
+    if unpaid_cents > 0 {
+        out.push_str(&format!("（待结账 ¥{}）", format_yuan(unpaid_cents)));
     }
     out
 }

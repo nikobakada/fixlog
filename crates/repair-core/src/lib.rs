@@ -41,6 +41,59 @@ mod tests {
             deleted_at: None,
         };
         assert_eq!(r.formatted_price(), "150.50");
+        assert!(!r.is_modified());
+    }
+
+    #[test]
+    fn test_utc8_datetime_and_calendar_helpers() {
+        // 2026-12-02 12:51:59 +08:00 -> UTC 2026-12-02 04:51:59
+        let days = days_from_civil(2026, 12, 2);
+        let utc_secs = days * 86_400 + 4 * 3600 + 51 * 60 + 59;
+        let ms = utc_secs * 1000;
+
+        assert_eq!(format_datetime_utc8(ms, true), "2026-12-02 12:51:59");
+        assert_eq!(format_datetime_utc8(ms, false), "2026-12-02 12:51");
+        assert_eq!(format_backup_stamp_utc8(ms), "20261202_125159");
+        assert_eq!(
+            parse_backup_filename_display_time("repair_backup_20261202_125159.json"),
+            "2026-12-02 12:51:59"
+        );
+        // 2026-12-02 是周三
+        assert_eq!(weekday_cn_short(2026, 12, 2), "周三");
+        assert_eq!(format_ymd_cn_full("2026-12-02"), "2026年12月2日 周三");
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+    }
+
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+    #[test]
+    fn test_propfind_xml_parsing_multi_namespace() {
+        use super::webdav::parse_propfind_entries;
+
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <d:multistatus xmlns:d="DAV:">
+            <d:response>
+                <d:href>/dav/RepairTracker/</d:href>
+            </d:response>
+            <d:response>
+                <d:href>/dav/RepairTracker/repair_data.json</d:href>
+                <d:propstat><d:prop><d:getcontentlength>2048</d:getcontentlength></d:prop></d:propstat>
+            </d:response>
+            <D:response xmlns:D="DAV:">
+                <D:href>/dav/RepairTracker/repair_backup_20261202_100000.json</D:href>
+                <D:propstat><D:prop><D:getcontentlength>1800</D:getcontentlength></D:prop></D:propstat>
+            </D:response>
+            <ns0:response xmlns:ns0="DAV:">
+                <ns0:href>/dav/RepairTracker/repair_backup_20261202_123000.json</ns0:href>
+                <ns0:propstat><ns0:prop><ns0:getcontentlength>1950</ns0:getcontentlength></ns0:prop></ns0:propstat>
+            </ns0:response>
+        </d:multistatus>"#;
+
+        let entries = parse_propfind_entries(xml);
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().any(|(n, sz)| n == "repair_backup_20261202_123000.json" && *sz == Some(1950)));
+        assert!(entries.iter().any(|(n, sz)| n == "repair_backup_20261202_100000.json" && *sz == Some(1800)));
+        assert!(entries.iter().any(|(n, sz)| n == "repair_data.json" && *sz == Some(2048)));
     }
 
     #[test]
@@ -84,7 +137,6 @@ mod tests {
             },
         ];
 
-        // 按手机号后四位查找
         let by_phone = query_records(
             &records,
             &RecordFilter {
@@ -95,7 +147,6 @@ mod tests {
         assert_eq!(by_phone.len(), 1);
         assert_eq!(by_phone[0].id, "1");
 
-        // 按客户姓名查找
         let by_name = query_records(
             &records,
             &RecordFilter {
@@ -106,7 +157,6 @@ mod tests {
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].id, "2");
 
-        // 按公司名称查找
         let by_company = query_records(
             &records,
             &RecordFilter {
@@ -117,7 +167,6 @@ mod tests {
         assert_eq!(by_company.len(), 1);
         assert_eq!(by_company[0].id, "1");
 
-        // 按维修日期精确查找
         let by_date = query_records(
             &records,
             &RecordFilter {
@@ -145,7 +194,7 @@ mod tests {
                 address: "".into(),
                 notes: "本地更新".into(),
                 created_at: 500,
-                updated_at: 1200, // 本地较新
+                updated_at: 1200,
                 deleted_at: None,
             }],
             records: vec![RepairRecord {
@@ -182,7 +231,7 @@ mod tests {
                 address: "".into(),
                 notes: "旧版备注".into(),
                 created_at: 500,
-                updated_at: 800, // 远端较旧
+                updated_at: 800,
                 deleted_at: None,
             }],
             records: vec![RepairRecord {

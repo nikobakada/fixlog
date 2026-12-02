@@ -47,6 +47,10 @@ try {
     if (-not (Test-Path "gen/android")) {
         cargo tauri android init
     }
+    $mainKt = Get-ChildItem -Path "gen/android/app/src/main/java" -Recurse -Filter "MainActivity.kt" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($mainKt -and (Test-Path "android-template/MainActivity.kt")) {
+        Copy-Item -Path "android-template/MainActivity.kt" -Destination $mainKt.FullName -Force
+    }
     cargo tauri android build --apk --target aarch64
     Write-Host "`nAPK 打包完成！输出目录：android-app/src-tauri/gen/android/app/build/outputs/apk/" -ForegroundColor Green
 } finally {

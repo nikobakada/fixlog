@@ -9,23 +9,26 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use repair_core::models::{
-    RecordFilter, SyncVault, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
+    AppSettings, RecordFilter, RemoteBackupInfo, SyncVault, UpsertCustomerInput, UpsertRecordInput,
+    WebDavConfig,
 };
 use repair_core::storage::{now_ms, LocalStore};
 use repair_core::sync::{export_records_csv, merge_vaults};
 use repair_core::webdav::{
-    pull_from_webdav_into_store, sync_bidirectional, test_webdav_connection,
+    create_remote_backup_now, list_remote_backups, pull_from_webdav_into_store,
+    restore_remote_backup, sync_bidirectional, test_webdav_connection,
 };
 
 #[derive(Clone)]
 struct ServerState {
     store: LocalStore,
     dav_root: PathBuf,
+    sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize)]
@@ -62,14 +65,32 @@ fn err_resp<T: Serialize>(msg: impl Into<String>) -> (StatusCode, Json<ApiResp<T
 struct BootstrapData {
     vault: SyncVault,
     webdav: WebDavConfig,
+    settings: AppSettings,
+}
+
+impl ServerState {
+    fn snapshot_bootstrap(&self) -> BootstrapData {
+        BootstrapData {
+            vault: self.store.get_vault_snapshot(),
+            webdav: self.store.get_webdav_config(),
+            settings: self.store.get_app_settings(),
+        }
+    }
+
+    fn spawn_auto_sync_if_needed(self: &Arc<Self>) {
+        let cfg = self.store.get_webdav_config();
+        if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
+            let st = self.clone();
+            tokio::spawn(async move {
+                let _g = st.sync_lock.lock().await;
+                let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
+            });
+        }
+    }
 }
 
 async fn api_bootstrap(State(st): State<Arc<ServerState>>) -> impl IntoResponse {
-    // 如果已配置外部 WebDAV 且开启了自动同步，在看板请求或手动刷新时可保持最新
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
+    ApiResp::success(st.snapshot_bootstrap())
 }
 
 async fn api_upsert_record(
@@ -80,15 +101,8 @@ async fn api_upsert_record(
         return err_resp::<BootstrapData>(e).into_response();
     }
     sync_local_to_builtin_dav(&st);
-    let cfg = st.store.get_webdav_config();
-    if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
-        let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
-    }
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
-    .into_response()
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_delete_record(
@@ -99,15 +113,8 @@ async fn api_delete_record(
         return err_resp::<BootstrapData>(e).into_response();
     }
     sync_local_to_builtin_dav(&st);
-    let cfg = st.store.get_webdav_config();
-    if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
-        let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
-    }
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
-    .into_response()
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_toggle_payment(
@@ -118,15 +125,20 @@ async fn api_toggle_payment(
         return err_resp::<BootstrapData>(e).into_response();
     }
     sync_local_to_builtin_dav(&st);
-    let cfg = st.store.get_webdav_config();
-    if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
-        let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_settle_customer_unpaid(
+    State(st): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(e) = st.store.settle_customer_unpaid(&id) {
+        return err_resp::<BootstrapData>(e).into_response();
     }
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
-    .into_response()
+    sync_local_to_builtin_dav(&st);
+    st.spawn_auto_sync_if_needed();
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_upsert_customer(
@@ -136,10 +148,7 @@ async fn api_upsert_customer(
     match st.store.upsert_customer(input) {
         Ok(c) => {
             sync_local_to_builtin_dav(&st);
-            let cfg = st.store.get_webdav_config();
-            if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
-                let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
-            }
+            st.spawn_auto_sync_if_needed();
             ApiResp::success(c).into_response()
         }
         Err(e) => err_resp::<serde_json::Value>(e).into_response(),
@@ -153,13 +162,20 @@ async fn api_delete_customer(
     match st.store.delete_customer(&id) {
         Ok(()) => {
             sync_local_to_builtin_dav(&st);
-            let cfg = st.store.get_webdav_config();
-            if cfg.auto_sync && cfg.is_configured() && !is_self_builtin_dav(&cfg.server_url) {
-                let _ = sync_bidirectional(&st.store, &cfg, "web-dashboard").await;
-            }
+            st.spawn_auto_sync_if_needed();
             ApiResp::success(serde_json::json!({ "deleted": id })).into_response()
         }
         Err(e) => err_resp::<serde_json::Value>(e).into_response(),
+    }
+}
+
+async fn api_save_settings(
+    State(st): State<Arc<ServerState>>,
+    Json(settings): Json<AppSettings>,
+) -> Response {
+    match st.store.save_app_settings(settings) {
+        Ok(saved) => ApiResp::success(saved).into_response(),
+        Err(e) => err_resp::<AppSettings>(e).into_response(),
     }
 }
 
@@ -180,11 +196,11 @@ async fn api_test_webdav(Json(cfg): Json<WebDavConfig>) -> Response {
     }
 }
 
-/// 直接从 WebDAV 拉取同步好的 `repair_data.json` 并刷新网页端展示
 async fn api_pull_webdav(
     State(st): State<Arc<ServerState>>,
     maybe_cfg: Option<Json<Option<WebDavConfig>>>,
 ) -> Response {
+    let _g = st.sync_lock.lock().await;
     let cfg = if let Some(Json(Some(c))) = maybe_cfg {
         match st.store.save_webdav_config(c) {
             Ok(s) => s,
@@ -200,11 +216,11 @@ async fn api_pull_webdav(
     }
 }
 
-/// 与 WebDAV 进行双向无损合并同步
 async fn api_sync_webdav(
     State(st): State<Arc<ServerState>>,
     maybe_cfg: Option<Json<Option<WebDavConfig>>>,
 ) -> Response {
+    let _g = st.sync_lock.lock().await;
     let cfg = if let Some(Json(Some(c))) = maybe_cfg {
         match st.store.save_webdav_config(c) {
             Ok(s) => s,
@@ -220,22 +236,68 @@ async fn api_sync_webdav(
     }
 }
 
-/// 支持用户在网页端直接上传/拖入从 WebDAV 下载的 `repair_data.json`
+async fn api_list_webdav_backups(State(st): State<Arc<ServerState>>) -> Response {
+    let cfg = st.store.get_webdav_config();
+    match list_remote_backups(&cfg).await {
+        Ok(list) => ApiResp::success(list).into_response(),
+        Err(e) => err_resp::<Vec<RemoteBackupInfo>>(e).into_response(),
+    }
+}
+
+async fn api_create_webdav_backup(State(st): State<Arc<ServerState>>) -> Response {
+    let _g = st.sync_lock.lock().await;
+    let cfg = st.store.get_webdav_config();
+    match create_remote_backup_now(&st.store, &cfg, "web-dashboard").await {
+        Ok(list) => ApiResp::success(list).into_response(),
+        Err(e) => err_resp::<Vec<RemoteBackupInfo>>(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RestoreReq {
+    filename: String,
+}
+
+async fn api_restore_webdav_backup(
+    State(st): State<Arc<ServerState>>,
+    Json(req): Json<RestoreReq>,
+) -> Response {
+    let _g = st.sync_lock.lock().await;
+    let cfg = st.store.get_webdav_config();
+    match restore_remote_backup(&st.store, &cfg, &req.filename, "web-dashboard").await {
+        Ok(rep) => {
+            sync_local_to_builtin_dav(&st);
+            ApiResp::success(rep).into_response()
+        }
+        Err(e) => err_resp::<serde_json::Value>(e).into_response(),
+    }
+}
+
 async fn api_import_vault_json(
     State(st): State<Arc<ServerState>>,
     Json(incoming): Json<SyncVault>,
 ) -> Response {
-    let local = st.store.get_vault_snapshot();
-    let merged = merge_vaults(&local, Some(&incoming), now_ms(), "web-import");
-    if let Err(e) = st.store.replace_vault(merged.merged_vault) {
+    if let Err(e) = st.store.import_and_merge_vault(incoming, "web-import") {
         return err_resp::<BootstrapData>(e).into_response();
     }
     sync_local_to_builtin_dav(&st);
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
-    .into_response()
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_purge_tombstones(State(st): State<Arc<ServerState>>) -> Response {
+    if let Err(e) = st.store.purge_deleted_tombstones() {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
+}
+
+async fn api_clear_all_data(State(st): State<Arc<ServerState>>) -> Response {
+    if let Err(e) = st.store.clear_all_local_data() {
+        return err_resp::<BootstrapData>(e).into_response();
+    }
+    sync_local_to_builtin_dav(&st);
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_seed_demo(State(st): State<Arc<ServerState>>) -> Response {
@@ -243,11 +305,7 @@ async fn api_seed_demo(State(st): State<Arc<ServerState>>) -> Response {
         return err_resp::<BootstrapData>(e).into_response();
     }
     sync_local_to_builtin_dav(&st);
-    ApiResp::success(BootstrapData {
-        vault: st.store.get_vault_snapshot(),
-        webdav: st.store.get_webdav_config(),
-    })
-    .into_response()
+    ApiResp::success(st.snapshot_bootstrap()).into_response()
 }
 
 async fn api_export_csv_text(
@@ -259,8 +317,7 @@ async fn api_export_csv_text(
     ApiResp::success(csv).into_response()
 }
 
-// ======================= 内置轻量级 RFC 4918 WebDAV 服务端点 (`/dav/...`) =======================
-// 既方便没有第三方网盘的用户局域网自建同步，也支持安卓端直接把 WebDAV 地址填为 http://<电脑IP>:3080/dav/
+// ======================= 内置标准 RFC 4918 WebDAV 服务端点 (`/dav/...`) =======================
 
 fn is_self_builtin_dav(url: &str) -> bool {
     let u = url.trim().to_lowercase();
@@ -296,6 +353,19 @@ fn percent_decode_utf8(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn encode_href_seg(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -338,7 +408,7 @@ async fn handle_dav_inner(
     st: Arc<ServerState>,
     subpath: String,
     method: Method,
-    _headers: HeaderMap,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let rel = match sanitize_rel_path(&subpath) {
@@ -367,25 +437,83 @@ async fn handle_dav_inner(
                 return StatusCode::NOT_FOUND.into_response();
             }
             let is_dir = target.is_dir();
-            let href = if subpath.is_empty() {
+            let depth = headers
+                .get("Depth")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("1")
+                .trim();
+
+            let base_href = if subpath.trim_matches('/').is_empty() {
                 "/dav/".to_string()
+            } else if is_dir {
+                format!("/dav/{}/", subpath.trim_matches('/'))
             } else {
-                format!("/dav/{}", subpath)
+                format!("/dav/{}", subpath.trim_matches('/'))
             };
-            let restype = if is_dir { "<D:collection/>" } else { "" };
-            let xml = format!(
-                r#"<?xml version="1.0" encoding="utf-8"?>
-<D:multistatus xmlns:D="DAV:">
-  <D:response>
-    <D:href>{href}</D:href>
+
+            let mut responses = String::new();
+            let self_type = if is_dir { "<D:collection/>" } else { "" };
+            let self_len = if !is_dir {
+                std::fs::metadata(&target)
+                    .map(|m| format!("<D:getcontentlength>{}</D:getcontentlength>", m.len()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            responses.push_str(&format!(
+                r#"  <D:response>
+    <D:href>{base_href}</D:href>
     <D:propstat>
       <D:prop>
-        <D:resourcetype>{restype}</D:resourcetype>
+        <D:resourcetype>{self_type}</D:resourcetype>
+        {self_len}
       </D:prop>
       <D:status>HTTP/1.1 200 OK</D:status>
     </D:propstat>
   </D:response>
-</D:multistatus>"#
+"#
+            ));
+
+            if is_dir && depth != "0" {
+                if let Ok(read_dir) = std::fs::read_dir(&target) {
+                    for entry in read_dir.flatten() {
+                        let fname = entry.file_name().to_string_lossy().to_string();
+                        if let Ok(meta) = entry.metadata() {
+                            let child_is_dir = meta.is_dir();
+                            let child_href = if child_is_dir {
+                                format!("{}{}/", base_href, encode_href_seg(&fname))
+                            } else {
+                                format!("{}{}", base_href, encode_href_seg(&fname))
+                            };
+                            let c_type = if child_is_dir { "<D:collection/>" } else { "" };
+                            let c_len = if !child_is_dir {
+                                format!("<D:getcontentlength>{}</D:getcontentlength>", meta.len())
+                            } else {
+                                String::new()
+                            };
+                            responses.push_str(&format!(
+                                r#"  <D:response>
+    <D:href>{child_href}</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:resourcetype>{c_type}</D:resourcetype>
+        {c_len}
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+"#
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+{responses}</D:multistatus>"#
             );
             (
                 StatusCode::MULTI_STATUS,
@@ -430,7 +558,6 @@ async fn handle_dav_inner(
             if tokio::fs::write(&target, &body).await.is_err() {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            // 若上传的是 repair_data.json，自动合并到网页端内存快照，使网页端无需额外操作即可实时看见安卓同步内容！
             if target
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -489,7 +616,11 @@ async fn main() {
 
     let store = LocalStore::open(&data_dir).expect("无法初始化维修数据库");
 
-    let state = Arc::new(ServerState { store, dav_root });
+    let state = Arc::new(ServerState {
+        store,
+        dav_root,
+        sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+    });
     sync_local_to_builtin_dav(&state);
 
     let web_static_dir = resolve_dir_candidates(&["web-server/static", "static"]);
@@ -502,11 +633,21 @@ async fn main() {
         .route("/api/records/{id}/toggle-payment", post(api_toggle_payment))
         .route("/api/customers", post(api_upsert_customer))
         .route("/api/customers/{id}", delete(api_delete_customer))
+        .route(
+            "/api/customers/{id}/settle-unpaid",
+            post(api_settle_customer_unpaid),
+        )
+        .route("/api/settings", post(api_save_settings))
         .route("/api/webdav/config", post(api_save_webdav_config))
         .route("/api/webdav/test", post(api_test_webdav))
         .route("/api/webdav/pull", post(api_pull_webdav))
         .route("/api/webdav/sync", post(api_sync_webdav))
+        .route("/api/webdav/backups", get(api_list_webdav_backups))
+        .route("/api/webdav/backup-now", post(api_create_webdav_backup))
+        .route("/api/webdav/restore", post(api_restore_webdav_backup))
         .route("/api/vault/import", post(api_import_vault_json))
+        .route("/api/data/purge", post(api_purge_tombstones))
+        .route("/api/data/clear", post(api_clear_all_data))
         .route("/api/demo/seed", post(api_seed_demo))
         .route("/api/export/csv-text", post(api_export_csv_text))
         .route("/dav", any(handle_dav_root))
@@ -519,10 +660,10 @@ async fn main() {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     println!("==========================================================");
-    println!("  🔧 修记 · 维修管家 网页端服务已启动！");
-    println!("  📊 电脑网页端数据看板 : http://127.0.0.1:{}", port);
-    println!("  📱 安卓端真机交互预览 : http://127.0.0.1:{}/mobile/", port);
-    println!("  ☁️ 内置 WebDAV 同步源 : http://127.0.0.1:{}/dav/", port);
+    println!("  修记 · 维修管家 网页端服务已启动");
+    println!("  电脑网页端数据看板 : http://127.0.0.1:{}", port);
+    println!("  安卓端真机交互预览 : http://127.0.0.1:{}/mobile/", port);
+    println!("  内置 WebDAV 同步源 : http://127.0.0.1:{}/dav/", port);
     println!("==========================================================");
 
     let listener = tokio::net::TcpListener::bind(addr)
