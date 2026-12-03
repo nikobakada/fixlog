@@ -142,7 +142,41 @@ class FixLogNativeBridge(private val activity: MainActivity) {
         }
     }
 
+    @JavascriptInterface
+    fun shareExportFile(filename: String, mimeType: String, base64: String, title: String): String {
+        return try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val uri = writeToDownloadsUri(filename, mimeType, bytes)
+                ?: return "ERR:保存文件失败"
+            activity.runOnUiThread {
+                try {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activity.startActivity(Intent.createChooser(sendIntent, title))
+                } catch (e: Exception) {
+                    Toast.makeText(activity, "无法调起分享: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            "OK:已调起分享"
+        } catch (e: Exception) {
+            "ERR:${e.message ?: "分享失败"}"
+        }
+    }
+
     private fun writeToDownloads(filename: String, mimeType: String, bytes: ByteArray): String {
+        val uri = writeToDownloadsUri(filename, mimeType, bytes)
+            ?: return "ERR:保存文件失败"
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "OK:Download/FixLog/$filename"
+        } else {
+            "OK:${uri.path ?: filename}"
+        }
+    }
+
+    private fun writeToDownloadsUri(filename: String, mimeType: String, bytes: ByteArray): Uri? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = activity.contentResolver
@@ -153,15 +187,15 @@ class FixLogNativeBridge(private val activity: MainActivity) {
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return "ERR:无法创建下载文件"
+                    ?: return null
                 resolver.openOutputStream(uri)?.use { out ->
                     out.write(bytes)
                     out.flush()
-                } ?: return "ERR:无法写入输出流"
+                } ?: return null
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                "OK:Download/FixLog/$filename"
+                uri
             } else {
                 val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                     ?: activity.filesDir
@@ -170,10 +204,10 @@ class FixLogNativeBridge(private val activity: MainActivity) {
                 }
                 val file = File(dir, filename)
                 file.writeBytes(bytes)
-                "OK:${file.absolutePath}"
+                Uri.fromFile(file)
             }
         } catch (e: Exception) {
-            "ERR:${e.message ?: "保存文件失败"}"
+            null
         }
     }
 }

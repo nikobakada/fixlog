@@ -31,6 +31,7 @@ pub enum SubPage {
     SettingsPresets,
     SettingsData,
     RecycleBin,
+    ExportCenter,
     ExportMonthly,
     QuoteTable,
 }
@@ -139,6 +140,9 @@ pub struct UiApp {
     // 客户列表搜索
     pub cust_search: String,
     pub cust_type_filter: Option<CustomerType>,
+
+    // 客户详情页维修记录搜索
+    pub cust_detail_search: String,
 
     // 二级编辑表单状态
     pub form: RecordFormState,
@@ -282,6 +286,7 @@ pub fn render_app_shell(
                 ("回收站", right, render_recycle_bin_page(app))
             }
             SubPage::SettingsRoot => ("设置", String::new(), render_settings_root(app)),
+            SubPage::ExportCenter => ("导出", String::new(), render_export_center_page(app)),
             SubPage::ExportMonthly => (
                 "月度结算表",
                 String::new(),
@@ -331,7 +336,7 @@ pub fn render_app_shell(
         RootTab::Records => (
             "维修记录",
             format!(
-                r#"{sync}<button type="button" class="m3-icon-btn" data-action="export-csv" title="导出CSV">{dl}</button><button type="button" class="m3-icon-btn" data-action="open-settings" title="设置">{settings_ico}</button>"#,
+                r#"{sync}<button type="button" class="m3-icon-btn" data-action="open-export-center" title="导出表格">{dl}</button><button type="button" class="m3-icon-btn" data-action="open-settings" title="设置">{settings_ico}</button>"#,
                 sync = sync_icon_btn,
                 dl = icon("download"),
                 settings_ico = icon("nav_settings")
@@ -1518,17 +1523,7 @@ fn render_customer_detail_page(app: &UiApp, cid: &str) -> String {
         String::new()
     };
 
-    let mut recs_html = String::new();
-    if recs.is_empty() {
-        recs_html.push_str(r#"<div class="m3-empty"><p>该客户暂无历史维修记录</p></div>"#);
-    } else {
-        for r in &recs {
-            recs_html.push_str(&render_record_card_item(
-                r,
-                app.settings.show_record_timestamps,
-            ));
-        }
-    }
+    let recs_html = render_customer_records_html(app, cid);
 
     format!(
         r#"
@@ -1566,7 +1561,12 @@ fn render_customer_detail_page(app: &UiApp, cid: &str) -> String {
             <button type="button" class="m3-btn-text danger" data-action="ask-delete-customer" data-cid="{id}">删除客户</button>
         </div>
 
-        <div class="m3-list">
+        <div class="m3-search-bar" style="margin-bottom:8px;">
+            <span class="search-lead">{search_ico}</span>
+            <input id="cust-detail-search" type="text" class="m3-search-input" placeholder="搜索维修内容、日期、房间号" value="{cust_search}" />
+        </div>
+
+        <div class="m3-list" id="cust-detail-records-host">
             {recs_html}
         </div>
         "#,
@@ -1605,7 +1605,52 @@ fn render_customer_detail_page(app: &UiApp, cid: &str) -> String {
         ico_share = icon("share"),
         settle_btn = settle_btn,
         recs_html = recs_html,
+        search_ico = icon("search"),
+        cust_search = esc(&app.cust_detail_search),
     )
+}
+
+/// 渲染某个客户的历史维修记录（支持搜索过滤与按月分组，便于记录多时快速定位）
+pub fn render_customer_records_html(app: &UiApp, cid: &str) -> String {
+    let flt = RecordFilter {
+        customer_id: Some(cid.to_string()),
+        ..Default::default()
+    };
+    let mut recs = query_records(&app.vault.records, &flt);
+
+    let kw = app.cust_detail_search.trim().to_lowercase();
+    if !kw.is_empty() {
+        recs.retain(|r| {
+            r.repair_date.to_lowercase().contains(&kw)
+                || r.repair_content.to_lowercase().contains(&kw)
+                || r.room_number.to_lowercase().contains(&kw)
+                || r.notes.to_lowercase().contains(&kw)
+                || r.customer_name.to_lowercase().contains(&kw)
+        });
+    }
+
+    if recs.is_empty() {
+        return r#"<div class="m3-empty"><p>没有匹配的维修记录</p></div>"#.to_string();
+    }
+
+    let mut out = String::new();
+    let mut cur_month = String::new();
+    for r in &recs {
+        let m = if r.repair_date.len() >= 7 {
+            &r.repair_date[..7]
+        } else {
+            "未分组"
+        };
+        if m != cur_month {
+            cur_month = m.to_string();
+            out.push_str(&format!(
+                r#"<div class="m3-group-header" style="margin-top:4px;">{}</div>"#,
+                format_month_label_cn(m)
+            ));
+        }
+        out.push_str(&render_record_card_item(r, app.settings.show_record_timestamps));
+    }
+    out
 }
 
 fn render_customer_editor_page(app: &UiApp) -> String {
@@ -1741,26 +1786,6 @@ fn render_settings_root(app: &UiApp) -> String {
 
     format!(
         r#"
-        <div class="m3-group-header">表格导出（Excel）</div>
-        <div class="m3-settings-group">
-            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="monthly">
-                <div class="m3-item-ico">{ico_table}</div>
-                <div class="m3-item-main">
-                    <div class="m3-item-title">月度结算表</div>
-                    <div class="m3-item-sub">按月汇总 · 可自定义表头</div>
-                </div>
-                {ico_next}
-            </button>
-            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="quote">
-                <div class="m3-item-ico">{ico_receipt}</div>
-                <div class="m3-item-main">
-                    <div class="m3-item-title">报价表</div>
-                    <div class="m3-item-sub">产品/维修项目 · 价格 · 备注</div>
-                </div>
-                {ico_next}
-            </button>
-        </div>
-
         <div class="m3-group-header">同步与备份</div>
         <div class="m3-settings-group">
             <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="webdav">
@@ -1906,8 +1931,6 @@ fn render_settings_root(app: &UiApp) -> String {
             </div>
         </div>
         "#,
-        ico_table = icon("download"),
-        ico_receipt = icon("storage"),
         ico_cloud = icon("cloud"),
         wd_sub = esc(&wd_sub),
         ico_del = icon("delete"),
@@ -1944,7 +1967,14 @@ fn render_settings_root(app: &UiApp) -> String {
 }
 
 fn render_monthly_export_page(app: &UiApp) -> String {
-    let header = &app.settings.monthly_settlement_header;
+    let s = &app.settings;
+    let header = &s.monthly_settlement_header;
+    let filename = &s.monthly_settlement_filename;
+    let col_date = &s.monthly_col_date;
+    let col_customer = &s.monthly_col_customer;
+    let col_content = &s.monthly_col_content;
+    let col_amount = &s.monthly_col_amount;
+    let col_note = &s.monthly_col_note;
 
     let mut active: Vec<&RepairRecord> = app.vault.records.iter().filter(|r| !r.is_deleted()).collect();
     active.sort_by(|a, b| a.repair_date.cmp(&b.repair_date).then_with(|| a.id.cmp(&b.id)));
@@ -1983,15 +2013,17 @@ fn render_monthly_export_page(app: &UiApp) -> String {
                 esc(&r.notes),
             ));
         }
-        let label = format_month_label_cn(m);
-        body_rows.push_str(&format!(
-            r#"<tr class="subtotal"><td colspan="3">{} 合计</td><td class="num">{}</td><td></td></tr>"#,
-            label,
-            format_cents_yuan(m_cents)
-        ));
+        if s.monthly_show_subtotal {
+            let label = format_month_label_cn(m);
+            body_rows.push_str(&format!(
+                r#"<tr class="subtotal"><td colspan="3">{} 合计</td><td class="num">{}</td><td></td></tr>"#,
+                label,
+                format_cents_yuan(m_cents)
+            ));
+        }
         total_cents += m_cents;
     }
-    let total_row = if !active.is_empty() {
+    let total_row = if s.monthly_show_total && !active.is_empty() {
         format!(
             r#"<tr class="total"><td colspan="3">总计</td><td class="num">{}</td><td></td></tr>"#,
             format_cents_yuan(total_cents)
@@ -2006,26 +2038,77 @@ fn render_monthly_export_page(app: &UiApp) -> String {
             <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
                 <div class="m3-item-title">表格标题（表头）</div>
                 <input id="monthly-header-input" type="text" class="m3-input" value="{header}" placeholder="维修月度结算表" />
-                <div class="m3-item-sub">编辑标题会实时更新下方预览</div>
+            </div>
+            <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="m3-item-title">导出文件名</div>
+                <input id="monthly-filename-input" type="text" class="m3-input" value="{filename}" placeholder="维修月度结算表" />
             </div>
         </div>
+
+        <div class="m3-settings-group">
+            <div class="m3-item-title" style="padding:12px 14px 4px;">列名设置（顶栏）</div>
+            <div class="m3-grid-2" style="padding:0 12px 12px;">
+                <div class="m3-field"><label class="m3-label">日期列</label><input id="monthly-col-date" type="text" class="m3-input" value="{col_date}" /></div>
+                <div class="m3-field"><label class="m3-label">客户列</label><input id="monthly-col-customer" type="text" class="m3-input" value="{col_customer}" /></div>
+                <div class="m3-field"><label class="m3-label">项目列</label><input id="monthly-col-content" type="text" class="m3-input" value="{col_content}" /></div>
+                <div class="m3-field"><label class="m3-label">金额列</label><input id="monthly-col-amount" type="text" class="m3-input" value="{col_amount}" /></div>
+                <div class="m3-field"><label class="m3-label">备注列</label><input id="monthly-col-note" type="text" class="m3-input" value="{col_note}" /></div>
+            </div>
+        </div>
+
+        <div class="m3-settings-group">
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">月度汇总</div>
+                    <div class="m3-item-sub">每月明细后追加当月金额合计</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-monthly-subtotal" {chk_subtotal} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">总计</div>
+                    <div class="m3-item-sub">表格末尾追加总金额合计</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-monthly-total" {chk_total} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
+        </div>
+
         <div class="m3-preview-card">
             <h3 class="m3-preview-title" id="monthly-preview-title">{header}</h3>
             <div class="m3-table-wrap">
                 <table class="m3-preview-table">
-                    <thead><tr><th>维修日期</th><th>客户</th><th>维修项目</th><th>金额(元)</th><th>备注</th></tr></thead>
+                    <thead><tr><th id="m-col-date">{col_date}</th><th id="m-col-customer">{col_customer}</th><th id="m-col-content">{col_content}</th><th id="m-col-amount">{col_amount}</th><th id="m-col-note">{col_note}</th></tr></thead>
                     <tbody>{body_rows}{total_row}</tbody>
                 </table>
             </div>
-            <div class="m3-preview-hint">共 {cnt} 条记录 · 按维修月份分组汇总</div>
+            <div class="m3-preview-hint">共 {cnt} 条记录 · 按维修月份分组</div>
         </div>
-        <button type="button" class="m3-btn-filled" style="width:100%;margin-top:12px;" data-action="export-monthly-xlsx">{dl} 导出 Excel 表格</button>
+
+        <div class="m3-grid-2" style="margin-top:12px;">
+            <button type="button" class="m3-btn-tonal" data-action="export-monthly-xlsx">{dl} 导出</button>
+            <button type="button" class="m3-btn-filled" data-action="share-monthly-xlsx">{share_ico} 导出并分享</button>
+        </div>
         "#,
         header = esc(header),
+        filename = esc(filename),
+        col_date = esc(col_date),
+        col_customer = esc(col_customer),
+        col_content = esc(col_content),
+        col_amount = esc(col_amount),
+        col_note = esc(col_note),
+        chk_subtotal = if s.monthly_show_subtotal { "checked" } else { "" },
+        chk_total = if s.monthly_show_total { "checked" } else { "" },
         body_rows = body_rows,
         total_row = total_row,
         cnt = active.len(),
         dl = icon("download"),
+        share_ico = icon("share"),
     )
 }
 
@@ -2040,8 +2123,13 @@ fn format_month_label_cn(ym: &str) -> String {
 }
 
 fn render_quote_page(app: &UiApp) -> String {
-    let header = &app.settings.quote_header;
-    let items = &app.settings.quote_items;
+    let s = &app.settings;
+    let header = &s.quote_header;
+    let filename = &s.quote_filename;
+    let col_item = &s.quote_col_item;
+    let col_price = &s.quote_col_price;
+    let col_note = &s.quote_col_note;
+    let items = &s.quote_items;
 
     let mut rows_html = String::new();
     for (idx, it) in items.iter().enumerate() {
@@ -2073,27 +2161,102 @@ fn render_quote_page(app: &UiApp) -> String {
             <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
                 <div class="m3-item-title">表格标题（表头）</div>
                 <input id="quote-header-input" type="text" class="m3-input" value="{header}" placeholder="维修报价表" />
-                <div class="m3-item-sub">编辑标题实时更新下方预览</div>
+            </div>
+            <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="m3-item-title">导出文件名</div>
+                <input id="quote-filename-input" type="text" class="m3-input" value="{filename}" placeholder="维修报价表" />
             </div>
         </div>
+
+        <div class="m3-settings-group">
+            <div class="m3-item-title" style="padding:12px 14px 4px;">列名设置（顶栏）</div>
+            <div class="m3-grid-2" style="padding:0 12px 12px;">
+                <div class="m3-field"><label class="m3-label">项目列</label><input id="quote-col-item" type="text" class="m3-input" value="{col_item}" /></div>
+                <div class="m3-field"><label class="m3-label">价格列</label><input id="quote-col-price" type="text" class="m3-input" value="{col_price}" /></div>
+                <div class="m3-field"><label class="m3-label">备注列</label><input id="quote-col-note" type="text" class="m3-input" value="{col_note}" /></div>
+            </div>
+        </div>
+
         <div class="m3-preview-card">
             <h3 class="m3-preview-title" id="quote-preview-title">{header}</h3>
             <div class="m3-table-wrap">
                 <table class="m3-preview-table m3-editable">
-                    <thead><tr><th>产品名称 / 维修项目</th><th>价格</th><th>备注</th><th></th></tr></thead>
+                    <thead><tr><th id="q-col-item">{col_item}</th><th id="q-col-price">{col_price}</th><th id="q-col-note">{col_note}</th><th></th></tr></thead>
                     <tbody>{rows_html}</tbody>
                     <tfoot><tr class="total"><td>合计</td><td class="num" id="quote-total-cell">{total}</td><td></td><td></td></tr></tfoot>
                 </table>
             </div>
             <button type="button" class="m3-btn-tonal" style="margin-top:10px;" data-action="add-quote-row">{add} 添加一行</button>
         </div>
-        <button type="button" class="m3-btn-filled" style="width:100%;margin-top:12px;" data-action="export-quote-xlsx">{dl} 导出 Excel 报价表</button>
+
+        <div class="m3-grid-2" style="margin-top:12px;">
+            <button type="button" class="m3-btn-tonal" data-action="export-quote-xlsx">{dl} 导出</button>
+            <button type="button" class="m3-btn-filled" data-action="share-quote-xlsx">{share_ico} 导出并分享</button>
+        </div>
         "#,
         header = esc(header),
+        filename = esc(filename),
+        col_item = esc(col_item),
+        col_price = esc(col_price),
+        col_note = esc(col_note),
         rows_html = rows_html,
         total = format_plain_num(total),
         add = icon("add"),
         dl = icon("download"),
+        share_ico = icon("share"),
+    )
+}
+
+fn render_export_center_page(app: &UiApp) -> String {
+    let rec_cnt = app.vault.records.iter().filter(|r| !r.is_deleted()).count();
+    format!(
+        r#"
+        <div class="m3-group-header">Excel 表格</div>
+        <div class="m3-settings-group">
+            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="monthly">
+                <div class="m3-item-ico">{ico_monthly}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">月度结算表</div>
+                    <div class="m3-item-sub">按月汇总 · 可自定义表头与列名</div>
+                </div>
+                {ico_next}
+            </button>
+            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="quote">
+                <div class="m3-item-ico">{ico_quote}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">报价表</div>
+                    <div class="m3-item-sub">产品/维修项目 · 价格 · 备注</div>
+                </div>
+                {ico_next}
+            </button>
+        </div>
+
+        <div class="m3-group-header">数据备份</div>
+        <div class="m3-settings-group">
+            <button type="button" class="m3-list-item interactive" data-action="export-all-csv">
+                <div class="m3-item-ico">{ico_csv}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">导出全部记录为 CSV</div>
+                    <div class="m3-item-sub">{rec_cnt} 条记录 · 存至 Download/FixLog</div>
+                </div>
+                {ico_next}
+            </button>
+            <button type="button" class="m3-list-item interactive" data-action="export-vault-json">
+                <div class="m3-item-ico">{ico_json}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">导出完整 JSON 备份</div>
+                    <div class="m3-item-sub">保存全部客户与记录到本地</div>
+                </div>
+                {ico_next}
+            </button>
+        </div>
+        "#,
+        ico_monthly = icon("download"),
+        ico_quote = icon("storage"),
+        ico_next = icon("chevron_right"),
+        ico_csv = icon("download"),
+        ico_json = icon("storage"),
+        rec_cnt = rec_cnt,
     )
 }
 

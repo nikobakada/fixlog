@@ -267,6 +267,39 @@ pub fn platform_save_export_bytes(
     Ok(format!("已导出文件：{}", filename))
 }
 
+/// 导出并调起系统分享（微信 / QQ 等）：安卓端保存后 `ACTION_SEND` 分享，网页端降级为下载
+pub fn platform_share_export_bytes(
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+    title: &str,
+) -> Result<String, String> {
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) = js_sys::Reflect::get(&bridge, &JsValue::from_str("shareExportFile"))
+        {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                let b64 = base64_encode(bytes);
+                if let Ok(res) = func.call4(
+                    &bridge,
+                    &JsValue::from_str(filename),
+                    &JsValue::from_str(mime_type),
+                    &JsValue::from_str(&b64),
+                    &JsValue::from_str(title),
+                ) {
+                    if let Some(s) = res.as_string() {
+                        if s.starts_with("OK") {
+                            return Ok("已调起分享面板，请选择微信 / QQ 等应用".to_string());
+                        } else if let Some(err) = s.strip_prefix("ERR:") {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    platform_save_export_bytes(filename, mime_type, bytes)
+}
+
 async fn tauri_invoke<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
     let win = web_sys::window().ok_or_else(|| "找不到全局 Window".to_string())?;
     let tauri = js_sys::Reflect::get(&win, &JsValue::from_str("__TAURI__"))

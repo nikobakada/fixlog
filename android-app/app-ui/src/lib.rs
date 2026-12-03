@@ -203,6 +203,7 @@ impl Default for UiApp {
             stats_to: Some(today),
             cust_search: String::new(),
             cust_type_filter: None,
+            cust_detail_search: String::new(),
             busy_sync: false,
             show_password: false,
             cloud_backups: Vec::new(),
@@ -473,6 +474,66 @@ fn save_settings_and_refresh(st: &Rc<RefCell<UiApp>>, next: AppSettings) {
     });
 }
 
+fn sanitize_filename(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    out = out.trim().to_string();
+    out.truncate(60);
+    if out.is_empty() {
+        "表格".to_string()
+    } else {
+        out
+    }
+}
+
+fn sync_monthly_export_fields(app: &mut UiApp) {
+    app.settings.monthly_settlement_header =
+        input_val("monthly-header-input").trim().to_string();
+    app.settings.monthly_settlement_filename =
+        input_val("monthly-filename-input").trim().to_string();
+    app.settings.monthly_col_date = input_val("monthly-col-date").trim().to_string();
+    app.settings.monthly_col_customer = input_val("monthly-col-customer").trim().to_string();
+    app.settings.monthly_col_content = input_val("monthly-col-content").trim().to_string();
+    app.settings.monthly_col_amount = input_val("monthly-col-amount").trim().to_string();
+    app.settings.monthly_col_note = input_val("monthly-col-note").trim().to_string();
+}
+
+fn sync_quote_export_fields(app: &mut UiApp) {
+    app.settings.quote_header = input_val("quote-header-input").trim().to_string();
+    app.settings.quote_filename = input_val("quote-filename-input").trim().to_string();
+    app.settings.quote_col_item = input_val("quote-col-item").trim().to_string();
+    app.settings.quote_col_price = input_val("quote-col-price").trim().to_string();
+    app.settings.quote_col_note = input_val("quote-col-note").trim().to_string();
+}
+
+fn build_monthly_xlsx_bytes(app: &UiApp) -> Vec<u8> {
+    build_monthly_settlement_xlsx(
+        &app.settings.monthly_settlement_header,
+        &app.settings.shop_name,
+        &app.settings.monthly_col_date,
+        &app.settings.monthly_col_customer,
+        &app.settings.monthly_col_content,
+        &app.settings.monthly_col_amount,
+        &app.settings.monthly_col_note,
+        app.settings.monthly_show_subtotal,
+        app.settings.monthly_show_total,
+        &app.vault.records,
+    )
+}
+
+fn build_quote_xlsx_bytes(app: &UiApp) -> Vec<u8> {
+    build_quote_xlsx(
+        &app.settings.quote_header,
+        &app.settings.shop_name,
+        &app.settings.quote_col_item,
+        &app.settings.quote_col_price,
+        &app.settings.quote_col_note,
+        &app.settings.quote_items,
+    )
+}
+
 fn find_action_element(mut target: Option<Element>) -> Option<Element> {
     while let Some(el) = target {
         if el.has_attribute("data-action") {
@@ -629,6 +690,24 @@ pub fn start_app() {
                             save_settings_and_refresh(&st, next);
                             return;
                         }
+                        "toggle-monthly-subtotal" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.monthly_show_subtotal = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(true);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
+                        "toggle-monthly-total" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.monthly_show_total = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(true);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -714,6 +793,75 @@ pub fn start_app() {
                         }
                     }
                 }
+                "cust-detail-search" => {
+                    app.cust_detail_search = input_val("cust-detail-search");
+                    let cid = match app.nav_stack.last() {
+                        Some(SubPage::CustomerDetail(cid)) => cid.clone(),
+                        _ => String::new(),
+                    };
+                    if !cid.is_empty() {
+                        let html = render_customer_records_html(&app, &cid);
+                        if let Some(host) = doc().get_element_by_id("cust-detail-records-host") {
+                            host.set_inner_html(&html);
+                        }
+                    }
+                }
+                "monthly-col-date" => {
+                    let v = input_val("monthly-col-date");
+                    app.settings.monthly_col_date = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-date") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "monthly-col-customer" => {
+                    let v = input_val("monthly-col-customer");
+                    app.settings.monthly_col_customer = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-customer") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "monthly-col-content" => {
+                    let v = input_val("monthly-col-content");
+                    app.settings.monthly_col_content = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-content") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "monthly-col-amount" => {
+                    let v = input_val("monthly-col-amount");
+                    app.settings.monthly_col_amount = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-amount") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "monthly-col-note" => {
+                    let v = input_val("monthly-col-note");
+                    app.settings.monthly_col_note = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-note") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "quote-col-item" => {
+                    let v = input_val("quote-col-item");
+                    app.settings.quote_col_item = v.clone();
+                    if let Some(el) = doc().get_element_by_id("q-col-item") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "quote-col-price" => {
+                    let v = input_val("quote-col-price");
+                    app.settings.quote_col_price = v.clone();
+                    if let Some(el) = doc().get_element_by_id("q-col-price") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "quote-col-note" => {
+                    let v = input_val("quote-col-note");
+                    app.settings.quote_col_note = v.clone();
+                    if let Some(el) = doc().get_element_by_id("q-col-note") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
                 _ => {
                     // 报价表动态行编辑（quote-item-{idx} / quote-price-{idx} / quote-notes-{idx}）
                     if let Some(idx_str) = id.strip_prefix("quote-item-") {
@@ -786,6 +934,10 @@ pub fn start_app() {
 
                 "open-settings" => {
                     push_subpage(&st, SubPage::SettingsRoot);
+                }
+
+                "open-export-center" => {
+                    push_subpage(&st, SubPage::ExportCenter);
                 }
 
                 // ===== 电话直接调起原生拨号盘（杜绝打开 tel:xxx/ 网页） =====
@@ -1571,45 +1723,55 @@ pub fn start_app() {
                 }
 
                 // ===== 表格导出（月度结算 / 报价表） =====
-                "export-monthly-xlsx" => {
-                    {
-                        let mut app = st.borrow_mut();
-                        app.settings.monthly_settlement_header =
-                            input_val("monthly-header-input").trim().to_string();
-                    }
+                "export-monthly-xlsx" | "share-monthly-xlsx" => {
+                    let is_share = action == "share-monthly-xlsx";
                     let (bytes, fname) = {
-                        let app = st.borrow();
-                        let header = app.settings.monthly_settlement_header.clone();
-                        let shop = app.settings.shop_name.clone();
-                        let bytes =
-                            build_monthly_settlement_xlsx(&header, &shop, &app.vault.records);
-                        (bytes, format!("月度结算表_{}.xlsx", today_ymd()))
+                        let mut app = st.borrow_mut();
+                        sync_monthly_export_fields(&mut app);
+                        let fname = format!(
+                            "{}.xlsx",
+                            sanitize_filename(&app.settings.monthly_settlement_filename)
+                        );
+                        let bytes = build_monthly_xlsx_bytes(&app);
+                        (bytes, fname)
                     };
-                    match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
-                        Ok(msg) => show_toast(&msg, false),
-                        Err(e) => show_toast(&e, true),
+                    if is_share {
+                        match platform_share_export_bytes(&fname, XLSX_MIME, &bytes, "分享月度结算表")
+                        {
+                            Ok(msg) => show_toast(&msg, false),
+                            Err(e) => show_toast(&e, true),
+                        }
+                    } else {
+                        match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
+                            Ok(msg) => show_toast(&msg, false),
+                            Err(e) => show_toast(&e, true),
+                        }
                     }
                     let settings = st.borrow().settings.clone();
                     spawn_local(async move {
                         let _ = api_save_settings(&settings).await;
                     });
                 }
-                "export-quote-xlsx" => {
-                    {
-                        let mut app = st.borrow_mut();
-                        app.settings.quote_header =
-                            input_val("quote-header-input").trim().to_string();
-                    }
+                "export-quote-xlsx" | "share-quote-xlsx" => {
+                    let is_share = action == "share-quote-xlsx";
                     let (bytes, fname) = {
-                        let app = st.borrow();
-                        let header = app.settings.quote_header.clone();
-                        let shop = app.settings.shop_name.clone();
-                        let bytes = build_quote_xlsx(&header, &shop, &app.settings.quote_items);
-                        (bytes, format!("维修报价表_{}.xlsx", today_ymd()))
+                        let mut app = st.borrow_mut();
+                        sync_quote_export_fields(&mut app);
+                        let fname =
+                            format!("{}.xlsx", sanitize_filename(&app.settings.quote_filename));
+                        let bytes = build_quote_xlsx_bytes(&app);
+                        (bytes, fname)
                     };
-                    match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
-                        Ok(msg) => show_toast(&msg, false),
-                        Err(e) => show_toast(&e, true),
+                    if is_share {
+                        match platform_share_export_bytes(&fname, XLSX_MIME, &bytes, "分享报价表") {
+                            Ok(msg) => show_toast(&msg, false),
+                            Err(e) => show_toast(&e, true),
+                        }
+                    } else {
+                        match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
+                            Ok(msg) => show_toast(&msg, false),
+                            Err(e) => show_toast(&e, true),
+                        }
                     }
                     let settings = st.borrow().settings.clone();
                     spawn_local(async move {

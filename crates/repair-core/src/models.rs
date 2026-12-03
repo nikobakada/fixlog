@@ -171,6 +171,42 @@ fn default_quote_header() -> String {
     "维修报价表".to_string()
 }
 
+fn default_monthly_filename() -> String {
+    "维修月度结算表".to_string()
+}
+
+fn default_quote_filename() -> String {
+    "维修报价表".to_string()
+}
+
+fn default_col_date() -> String {
+    "维修日期".to_string()
+}
+
+fn default_col_customer() -> String {
+    "客户名称".to_string()
+}
+
+fn default_col_content() -> String {
+    "维修项目".to_string()
+}
+
+fn default_col_amount() -> String {
+    "金额(元)".to_string()
+}
+
+fn default_col_note() -> String {
+    "备注".to_string()
+}
+
+fn default_col_item() -> String {
+    "产品名称 / 维修项目".to_string()
+}
+
+fn default_col_price() -> String {
+    "价格".to_string()
+}
+
 pub fn format_cents_compact(cents: i64) -> String {
     let abs = cents.abs();
     let sign = if cents < 0 { "-" } else { "" };
@@ -255,6 +291,36 @@ pub struct AppSettings {
     /// 删除时要求输入「确认删除」二次确认（默认开启）
     #[serde(default = "default_true")]
     pub confirm_delete_required: bool,
+    /// 月度结算表导出文件名
+    #[serde(default = "default_monthly_filename")]
+    pub monthly_settlement_filename: String,
+    /// 月度结算表各列标题
+    #[serde(default = "default_col_date")]
+    pub monthly_col_date: String,
+    #[serde(default = "default_col_customer")]
+    pub monthly_col_customer: String,
+    #[serde(default = "default_col_content")]
+    pub monthly_col_content: String,
+    #[serde(default = "default_col_amount")]
+    pub monthly_col_amount: String,
+    #[serde(default = "default_col_note")]
+    pub monthly_col_note: String,
+    /// 月度结算表是否显示每月汇总
+    #[serde(default = "default_true")]
+    pub monthly_show_subtotal: bool,
+    /// 月度结算表是否显示总计
+    #[serde(default = "default_true")]
+    pub monthly_show_total: bool,
+    /// 报价表导出文件名
+    #[serde(default = "default_quote_filename")]
+    pub quote_filename: String,
+    /// 报价表各列标题
+    #[serde(default = "default_col_item")]
+    pub quote_col_item: String,
+    #[serde(default = "default_col_price")]
+    pub quote_col_price: String,
+    #[serde(default = "default_col_note")]
+    pub quote_col_note: String,
 }
 
 fn default_company_type() -> CustomerType {
@@ -279,6 +345,18 @@ impl Default for AppSettings {
             quote_header: default_quote_header(),
             quote_items: Vec::new(),
             confirm_delete_required: true,
+            monthly_settlement_filename: default_monthly_filename(),
+            monthly_col_date: default_col_date(),
+            monthly_col_customer: default_col_customer(),
+            monthly_col_content: default_col_content(),
+            monthly_col_amount: default_col_amount(),
+            monthly_col_note: default_col_note(),
+            monthly_show_subtotal: true,
+            monthly_show_total: true,
+            quote_filename: default_quote_filename(),
+            quote_col_item: default_col_item(),
+            quote_col_price: default_col_price(),
+            quote_col_note: default_col_note(),
         }
     }
 }

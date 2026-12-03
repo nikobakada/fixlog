@@ -2,6 +2,9 @@
 //!
 //! 使用 ZIP **STORE（无压缩）** 模式打包最小工作簿，不依赖任何第三方 crate，
 //! 可在 `wasm32`（安卓 App 前端）与原生端（桌面/服务器）同时编译，导出真正的 Excel 文件。
+//!
+//! 导出样式：标题居中加粗、表头灰底加粗带边框、数据带细边框、金额右对齐并保留两位小数、
+//! 小计/总计行浅色底纹加粗，符合正式对账单/报价单观感。
 
 use std::sync::OnceLock;
 
@@ -9,11 +12,15 @@ use crate::models::{QuoteItem, RepairRecord};
 
 // ============================ 基础数据模型 ============================
 
-/// 单元格值：文本 / 粗体文本 / 金额（带 `0.00` 数字格式，Excel 可直接求和）
+/// 单元格：按语义区分为不同样式（标题 / 表头 / 数据 / 金额 / 小计总计）
 pub enum CellValue {
+    Title(String),
+    SubTitle(String),
+    Header(String),
     Text(String),
-    BoldText(String),
     Money(f64),
+    SubtotalLabel(String),
+    SubtotalMoney(f64),
 }
 
 /// 一个工作表：名称 + 二维单元格 + 可选列宽 + 合并区域
@@ -69,47 +76,44 @@ fn build_zip(entries: &[ZipEntry]) -> Vec<u8> {
 
     for e in entries {
         offsets.push(out.len() as u32);
-        // Local File Header
         le_u32(0x0403_4B50, &mut out);
-        le_u16(20, &mut out); // version needed
-        le_u16(0, &mut out); // flags
-        le_u16(0, &mut out); // method: STORE
-        le_u16(0, &mut out); // mod time
-        le_u16(0, &mut out); // mod date
+        le_u16(20, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out); // STORE
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
         le_u32(e.crc, &mut out);
         le_u32(e.data.len() as u32, &mut out);
         le_u32(e.data.len() as u32, &mut out);
         le_u16(e.name.len() as u16, &mut out);
-        le_u16(0, &mut out); // extra len
+        le_u16(0, &mut out);
         out.extend_from_slice(e.name.as_bytes());
         out.extend_from_slice(&e.data);
     }
 
     let cd_start = out.len() as u32;
     for (i, e) in entries.iter().enumerate() {
-        // Central Directory File Header
         le_u32(0x0201_4B50, &mut out);
-        le_u16(20, &mut out); // version made by
-        le_u16(20, &mut out); // version needed
-        le_u16(0, &mut out); // flags
-        le_u16(0, &mut out); // method
-        le_u16(0, &mut out); // mod time
-        le_u16(0, &mut out); // mod date
+        le_u16(20, &mut out);
+        le_u16(20, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
         le_u32(e.crc, &mut out);
         le_u32(e.data.len() as u32, &mut out);
         le_u32(e.data.len() as u32, &mut out);
         le_u16(e.name.len() as u16, &mut out);
-        le_u16(0, &mut out); // extra len
-        le_u16(0, &mut out); // comment len
-        le_u16(0, &mut out); // disk number
-        le_u16(0, &mut out); // internal attrs
-        le_u32(0, &mut out); // external attrs
-        le_u32(offsets[i], &mut out); // local header offset
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
+        le_u16(0, &mut out);
+        le_u32(0, &mut out);
+        le_u32(offsets[i], &mut out);
         out.extend_from_slice(e.name.as_bytes());
     }
 
     let cd_size = out.len() as u32 - cd_start;
-    // End of Central Directory
     le_u32(0x0605_4B50, &mut out);
     le_u16(0, &mut out);
     le_u16(0, &mut out);
@@ -117,7 +121,7 @@ fn build_zip(entries: &[ZipEntry]) -> Vec<u8> {
     le_u16(entries.len() as u16, &mut out);
     le_u32(cd_size, &mut out);
     le_u32(cd_start, &mut out);
-    le_u16(0, &mut out); // comment len
+    le_u16(0, &mut out);
 
     out
 }
@@ -139,7 +143,6 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// 数字转字符串：避免科学计数法
 fn fmt_num(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e15 {
         format!("{}", v as i64)
@@ -163,30 +166,55 @@ fn col_letter(idx: usize) -> String {
 }
 
 fn render_cell(cell: &CellValue, col: usize, row: usize) -> String {
-    let ref_str = format!("{}{}", col_letter(col), row + 1);
+    let r = format!("{}{}", col_letter(col), row + 1);
     match cell {
-        CellValue::Text(t) => format!(
-            r#"<c r="{}" t="inlineStr"><is><t>{}</t></is></c>"#,
-            ref_str,
-            xml_escape(t)
-        ),
-        CellValue::BoldText(t) => format!(
+        CellValue::Title(t) => format!(
             r#"<c r="{}" s="2" t="inlineStr"><is><t>{}</t></is></c>"#,
-            ref_str,
+            r,
             xml_escape(t)
         ),
-        CellValue::Money(v) => format!(r#"<c r="{}" s="1"><v>{}</v></c>"#, ref_str, fmt_num(*v)),
+        CellValue::SubTitle(t) => format!(
+            r#"<c r="{}" s="0" t="inlineStr"><is><t>{}</t></is></c>"#,
+            r,
+            xml_escape(t)
+        ),
+        CellValue::Header(t) => format!(
+            r#"<c r="{}" s="3" t="inlineStr"><is><t>{}</t></is></c>"#,
+            r,
+            xml_escape(t)
+        ),
+        CellValue::Text(t) => format!(
+            r#"<c r="{}" s="4" t="inlineStr"><is><t>{}</t></is></c>"#,
+            r,
+            xml_escape(t)
+        ),
+        CellValue::Money(v) => format!(r#"<c r="{}" s="5"><v>{}</v></c>"#, r, fmt_num(*v)),
+        CellValue::SubtotalLabel(t) => format!(
+            r#"<c r="{}" s="6" t="inlineStr"><is><t>{}</t></is></c>"#,
+            r,
+            xml_escape(t)
+        ),
+        CellValue::SubtotalMoney(v) => format!(r#"<c r="{}" s="7"><v>{}</v></c>"#, r, fmt_num(*v)),
     }
 }
 
 const STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>
-<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="12"/><name val="Calibri"/></font></fonts>
-<fills count="1"><fill><patternFill patternType="none"/></fill></fills>
-<borders count="1"><border/></borders>
+<fonts count="3"><font><sz val="11"/><name val="微软雅黑"/></font><font><b/><sz val="14"/><name val="微软雅黑"/></font><font><b/><sz val="11"/><name val="微软雅黑"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF0F2F5"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF7"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFB9BEC6"/></left><right style="thin"><color rgb="FFB9BEC6"/></right><top style="thin"><color rgb="FFB9BEC6"/></top><bottom style="thin"><color rgb="FFB9BEC6"/></bottom><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/></cellXfs>
+<cellXfs count="8">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="1" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="164" fontId="2" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+</cellXfs>
 </styleSheet>"#;
 
 fn render_sheet_xml(sheet: &Sheet) -> String {
@@ -215,10 +243,7 @@ fn render_sheet_xml(sheet: &Sheet) -> String {
 
     let mut merges = String::new();
     if !sheet.merges.is_empty() {
-        merges.push_str(&format!(
-            r#"<mergeCells count="{}">"#,
-            sheet.merges.len()
-        ));
+        merges.push_str(&format!(r#"<mergeCells count="{}">"#, sheet.merges.len()));
         for m in &sheet.merges {
             merges.push_str(&format!(r#"<mergeCell ref="{}"/>"#, m));
         }
@@ -227,11 +252,10 @@ fn render_sheet_xml(sheet: &Sheet) -> String {
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{}{}{}{}</worksheet>"#,
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{}{}{}</worksheet>"#,
         cols,
         format!("<sheetData>{}</sheetData>", rows_xml),
-        merges,
-        ""
+        merges
     )
 }
 
@@ -342,10 +366,28 @@ fn parse_money(s: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok()
 }
 
+fn format_month_label(ym: &str) -> String {
+    if ym.len() >= 7 && ym.as_bytes()[4] == b'-' {
+        let y = &ym[0..4];
+        let m = &ym[5..7];
+        format!("{}年{}月", y, m.trim_start_matches('0'))
+    } else {
+        ym.to_string()
+    }
+}
+
 /// 生成「维修月度结算表」：按月分组展示明细，每月末尾汇总当月金额，末尾总计。
+#[allow(clippy::too_many_arguments)]
 pub fn build_monthly_settlement_xlsx(
     title: &str,
     shop_name: &str,
+    col_date: &str,
+    col_customer: &str,
+    col_content: &str,
+    col_amount: &str,
+    col_note: &str,
+    show_subtotal: bool,
+    show_total: bool,
     records: &[RepairRecord],
 ) -> Vec<u8> {
     let title = if title.trim().is_empty() {
@@ -358,36 +400,31 @@ pub fn build_monthly_settlement_xlsx(
     let mut merges: Vec<String> = Vec::new();
     let col_count = 5;
 
-    // 标题行（跨 5 列合并，粗体）
-    rows.push(vec![CellValue::BoldText(title.clone())]);
+    rows.push(vec![CellValue::Title(title.clone())]);
     merges.push(format!("A1:{}1", col_letter(col_count - 1)));
 
-    // 署名 / 生成时间行
     let mut sub_title = String::new();
     if !shop_name.trim().is_empty() {
         sub_title.push_str(&format!("服务方：{}", shop_name.trim()));
     }
     if !sub_title.is_empty() {
-        rows.push(vec![CellValue::Text(sub_title)]);
+        rows.push(vec![CellValue::SubTitle(sub_title)]);
         merges.push(format!("A2:{}2", col_letter(col_count - 1)));
     }
 
-    // 表头行
     rows.push(vec![
-        CellValue::BoldText("维修日期".to_string()),
-        CellValue::BoldText("客户名称".to_string()),
-        CellValue::BoldText("维修项目".to_string()),
-        CellValue::BoldText("金额(元)".to_string()),
-        CellValue::BoldText("备注".to_string()),
+        CellValue::Header(col_date.to_string()),
+        CellValue::Header(col_customer.to_string()),
+        CellValue::Header(col_content.to_string()),
+        CellValue::Header(col_amount.to_string()),
+        CellValue::Header(col_note.to_string()),
     ]);
 
-    // 分组：按 YYYY-MM 月份升序，月内按日期升序
     let mut active: Vec<&RepairRecord> = records.iter().filter(|r| !r.is_deleted()).collect();
     active.sort_by(|a, b| a.repair_date.cmp(&b.repair_date).then_with(|| a.id.cmp(&b.id)));
 
     let mut total_cents = 0i64;
 
-    // 收集不重复月份（保持日期升序首次出现顺序）
     let mut months: Vec<String> = Vec::new();
     for r in &active {
         let m = if r.repair_date.len() >= 7 {
@@ -419,29 +456,30 @@ pub fn build_monthly_settlement_xlsx(
                 CellValue::Text(r.notes.clone()),
             ]);
         }
-        let month_label = format_month_label(&m);
-        let merge_start = rows.len() + 1;
-        rows.push(vec![
-            CellValue::BoldText(format!("{} 合计", month_label)),
-            CellValue::Text(String::new()),
-            CellValue::Text(String::new()),
-            CellValue::Money(m_cents as f64 / 100.0),
-            CellValue::Text(String::new()),
-        ]);
-        let merge_end = rows.len();
-        merges.push(format!("A{}:C{}", merge_start, merge_end));
+        if show_subtotal {
+            let month_label = format_month_label(&m);
+            let merge_start = rows.len() + 1;
+            rows.push(vec![
+                CellValue::SubtotalLabel(format!("{} 合计", month_label)),
+                CellValue::SubtotalLabel(String::new()),
+                CellValue::SubtotalLabel(String::new()),
+                CellValue::SubtotalMoney(m_cents as f64 / 100.0),
+                CellValue::SubtotalLabel(String::new()),
+            ]);
+            let merge_end = rows.len();
+            merges.push(format!("A{}:C{}", merge_start, merge_end));
+        }
         total_cents += m_cents;
     }
 
-    // 总计行
-    if !active.is_empty() {
+    if show_total && !active.is_empty() {
         let merge_start = rows.len() + 1;
         rows.push(vec![
-            CellValue::BoldText("总计".to_string()),
-            CellValue::Text(String::new()),
-            CellValue::Text(String::new()),
-            CellValue::Money(total_cents as f64 / 100.0),
-            CellValue::Text(String::new()),
+            CellValue::SubtotalLabel("总计".to_string()),
+            CellValue::SubtotalLabel(String::new()),
+            CellValue::SubtotalLabel(String::new()),
+            CellValue::SubtotalMoney(total_cents as f64 / 100.0),
+            CellValue::SubtotalLabel(String::new()),
         ]);
         let merge_end = rows.len();
         merges.push(format!("A{}:C{}", merge_start, merge_end));
@@ -450,24 +488,21 @@ pub fn build_monthly_settlement_xlsx(
     let sheet = Sheet {
         name: "月度结算".to_string(),
         rows,
-        col_widths: vec![13.0, 22.0, 40.0, 12.0, 20.0],
+        col_widths: vec![13.0, 22.0, 40.0, 13.0, 20.0],
         merges,
     };
     build_xlsx(&[sheet])
 }
 
-fn format_month_label(ym: &str) -> String {
-    if ym.len() >= 7 && ym.as_bytes()[4] == b'-' {
-        let y = &ym[0..4];
-        let m = &ym[5..7];
-        format!("{}年{}月", y, m.trim_start_matches('0'))
-    } else {
-        ym.to_string()
-    }
-}
-
 /// 生成「维修报价表」：产品/维修项目、价格、备注，末尾价格合计。
-pub fn build_quote_xlsx(title: &str, shop_name: &str, items: &[QuoteItem]) -> Vec<u8> {
+pub fn build_quote_xlsx(
+    title: &str,
+    shop_name: &str,
+    col_item: &str,
+    col_price: &str,
+    col_note: &str,
+    items: &[QuoteItem],
+) -> Vec<u8> {
     let title = if title.trim().is_empty() {
         "维修报价表".to_string()
     } else {
@@ -478,7 +513,7 @@ pub fn build_quote_xlsx(title: &str, shop_name: &str, items: &[QuoteItem]) -> Ve
     let mut merges: Vec<String> = Vec::new();
     let col_count = 3;
 
-    rows.push(vec![CellValue::BoldText(title.clone())]);
+    rows.push(vec![CellValue::Title(title.clone())]);
     merges.push(format!("A1:{}1", col_letter(col_count - 1)));
 
     let mut sub_title = String::new();
@@ -486,14 +521,14 @@ pub fn build_quote_xlsx(title: &str, shop_name: &str, items: &[QuoteItem]) -> Ve
         sub_title.push_str(&format!("服务方：{}", shop_name.trim()));
     }
     if !sub_title.is_empty() {
-        rows.push(vec![CellValue::Text(sub_title)]);
+        rows.push(vec![CellValue::SubTitle(sub_title)]);
         merges.push(format!("A2:{}2", col_letter(col_count - 1)));
     }
 
     rows.push(vec![
-        CellValue::BoldText("产品名称 / 维修项目".to_string()),
-        CellValue::BoldText("价格".to_string()),
-        CellValue::BoldText("备注".to_string()),
+        CellValue::Header(col_item.to_string()),
+        CellValue::Header(col_price.to_string()),
+        CellValue::Header(col_note.to_string()),
     ]);
 
     let mut total: f64 = 0.0;
@@ -520,16 +555,16 @@ pub fn build_quote_xlsx(title: &str, shop_name: &str, items: &[QuoteItem]) -> Ve
 
     if has_total {
         rows.push(vec![
-            CellValue::BoldText("合计".to_string()),
-            CellValue::Money(total),
-            CellValue::Text(String::new()),
+            CellValue::SubtotalLabel("合计".to_string()),
+            CellValue::SubtotalMoney(total),
+            CellValue::SubtotalLabel(String::new()),
         ]);
     }
 
     let sheet = Sheet {
         name: "报价表".to_string(),
         rows,
-        col_widths: vec![40.0, 12.0, 24.0],
+        col_widths: vec![40.0, 14.0, 24.0],
         merges,
     };
     build_xlsx(&[sheet])
@@ -566,25 +601,38 @@ mod tests {
     fn test_xlsx_zip_structure() {
         let sheet = Sheet {
             name: "测试".to_string(),
-            rows: vec![vec![CellValue::BoldText("标题".to_string())]],
+            rows: vec![vec![CellValue::Title("标题".to_string())]],
             col_widths: vec![10.0],
             merges: vec!["A1:A1".to_string()],
         };
         let bytes = build_xlsx(&[sheet]);
         assert!(bytes.len() > 100);
-        // ZIP local file header 魔数 PK\x03\x04
         assert_eq!(&bytes[0..4], &[0x50, 0x4B, 0x03, 0x04]);
     }
 
     #[test]
     fn test_monthly_and_quote_xlsx() {
-        let monthly = build_monthly_settlement_xlsx("结算表", "维修店", &[sample_record()]);
+        let monthly = build_monthly_settlement_xlsx(
+            "结算表",
+            "维修店",
+            "维修日期",
+            "客户名称",
+            "维修项目",
+            "金额(元)",
+            "备注",
+            true,
+            true,
+            &[sample_record()],
+        );
         assert!(monthly.len() > 100);
         assert_eq!(&monthly[0..4], &[0x50, 0x4B, 0x03, 0x04]);
 
         let quote = build_quote_xlsx(
             "报价表",
             "维修店",
+            "产品名称 / 维修项目",
+            "价格",
+            "备注",
             &[QuoteItem {
                 item: "修空调".into(),
                 price_text: "120".into(),
