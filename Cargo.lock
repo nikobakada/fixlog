@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "repair-android-ui"
-version = "1.2.0"
+version = "1.0.1"
 dependencies = [
  "js-sys",
  "repair-core",

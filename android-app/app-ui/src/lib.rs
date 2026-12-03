@@ -16,7 +16,7 @@ use web_sys::{
 
 use repair_core::models::{
     default_content_presets, default_note_presets, format_backup_stamp_utc8, format_cents_compact,
-    AppSettings, ColorSeed, ContentPreset, CustomerType, PaymentStatus, QuoteItem, RecordFilter,
+    AppSettings, ColorSeed, ContentPreset, CustomerType, MonthlyRow, PaymentStatus, RecordFilter,
     RepairRecord, SyncVault, ThemeMode, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 use repair_core::query::query_records;
@@ -204,6 +204,7 @@ impl Default for UiApp {
             cust_search: String::new(),
             cust_type_filter: None,
             cust_detail_search: String::new(),
+            monthly_edit_rows: Vec::new(),
             busy_sync: false,
             show_password: false,
             cloud_backups: Vec::new(),
@@ -493,8 +494,8 @@ fn sync_monthly_export_fields(app: &mut UiApp) {
         input_val("monthly-header-input").trim().to_string();
     app.settings.monthly_settlement_filename =
         input_val("monthly-filename-input").trim().to_string();
+    app.settings.monthly_col_room = input_val("monthly-col-room").trim().to_string();
     app.settings.monthly_col_date = input_val("monthly-col-date").trim().to_string();
-    app.settings.monthly_col_customer = input_val("monthly-col-customer").trim().to_string();
     app.settings.monthly_col_content = input_val("monthly-col-content").trim().to_string();
     app.settings.monthly_col_amount = input_val("monthly-col-amount").trim().to_string();
     app.settings.monthly_col_note = input_val("monthly-col-note").trim().to_string();
@@ -503,23 +504,22 @@ fn sync_monthly_export_fields(app: &mut UiApp) {
 fn sync_quote_export_fields(app: &mut UiApp) {
     app.settings.quote_header = input_val("quote-header-input").trim().to_string();
     app.settings.quote_filename = input_val("quote-filename-input").trim().to_string();
-    app.settings.quote_col_item = input_val("quote-col-item").trim().to_string();
-    app.settings.quote_col_price = input_val("quote-col-price").trim().to_string();
-    app.settings.quote_col_note = input_val("quote-col-note").trim().to_string();
+    // 报价表列名与行数据已通过 input 事件实时同步，此处无需再读
 }
 
 fn build_monthly_xlsx_bytes(app: &UiApp) -> Vec<u8> {
     build_monthly_settlement_xlsx(
         &app.settings.monthly_settlement_header,
         &app.settings.shop_name,
+        &app.settings.monthly_col_room,
         &app.settings.monthly_col_date,
-        &app.settings.monthly_col_customer,
         &app.settings.monthly_col_content,
         &app.settings.monthly_col_amount,
         &app.settings.monthly_col_note,
         app.settings.monthly_show_subtotal,
         app.settings.monthly_show_total,
-        &app.vault.records,
+        app.settings.monthly_blank_notes,
+        &app.monthly_edit_rows,
     )
 }
 
@@ -527,11 +527,42 @@ fn build_quote_xlsx_bytes(app: &UiApp) -> Vec<u8> {
     build_quote_xlsx(
         &app.settings.quote_header,
         &app.settings.shop_name,
-        &app.settings.quote_col_item,
-        &app.settings.quote_col_price,
-        &app.settings.quote_col_note,
-        &app.settings.quote_items,
+        &app.settings.quote_columns,
+        &app.settings.quote_rows,
     )
+}
+
+/// 根据数据源（客户 + 日期范围）筛选记录，生成可编辑的月度结算行副本
+fn rebuild_monthly_rows(app: &mut UiApp) {
+    let filter = RecordFilter {
+        customer_id: if app.settings.monthly_customer_id.trim().is_empty() {
+            None
+        } else {
+            Some(app.settings.monthly_customer_id.clone())
+        },
+        date_from: if app.settings.monthly_date_from.trim().is_empty() {
+            None
+        } else {
+            Some(app.settings.monthly_date_from.clone())
+        },
+        date_to: if app.settings.monthly_date_to.trim().is_empty() {
+            None
+        } else {
+            Some(app.settings.monthly_date_to.clone())
+        },
+        ..Default::default()
+    };
+    let recs = query_records(&app.vault.records, &filter);
+    app.monthly_edit_rows = recs
+        .iter()
+        .map(|r| MonthlyRow {
+            room: r.room_number.clone(),
+            date: r.repair_date.clone(),
+            content: r.repair_content.clone(),
+            price: format_cents_compact(r.unit_price_cents),
+            note: r.notes.clone(),
+        })
+        .collect();
 }
 
 fn find_action_element(mut target: Option<Element>) -> Option<Element> {
@@ -708,6 +739,24 @@ pub fn start_app() {
                             save_settings_and_refresh(&st, next);
                             return;
                         }
+                        "toggle-monthly-blank-notes" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.monthly_blank_notes = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(false);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
+                        "toggle-monthly-editable" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.monthly_editable = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(true);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -741,6 +790,16 @@ pub fn start_app() {
                         .map(|s| s.value())
                         .unwrap_or_default();
                     app.filter.customer_id = if v.is_empty() { None } else { Some(v) };
+                    drop(app);
+                    render_full(&st);
+                }
+                "monthly-customer-select" => {
+                    let v = el
+                        .dyn_into::<HtmlSelectElement>()
+                        .map(|s| s.value())
+                        .unwrap_or_default();
+                    app.settings.monthly_customer_id = v;
+                    rebuild_monthly_rows(&mut app);
                     drop(app);
                     render_full(&st);
                 }
@@ -806,17 +865,17 @@ pub fn start_app() {
                         }
                     }
                 }
+                "monthly-col-room" => {
+                    let v = input_val("monthly-col-room");
+                    app.settings.monthly_col_room = v.clone();
+                    if let Some(el) = doc().get_element_by_id("m-col-room") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
                 "monthly-col-date" => {
                     let v = input_val("monthly-col-date");
                     app.settings.monthly_col_date = v.clone();
                     if let Some(el) = doc().get_element_by_id("m-col-date") {
-                        el.set_inner_html(&esc(&v));
-                    }
-                }
-                "monthly-col-customer" => {
-                    let v = input_val("monthly-col-customer");
-                    app.settings.monthly_col_customer = v.clone();
-                    if let Some(el) = doc().get_element_by_id("m-col-customer") {
                         el.set_inner_html(&esc(&v));
                     }
                 }
@@ -841,54 +900,51 @@ pub fn start_app() {
                         el.set_inner_html(&esc(&v));
                     }
                 }
-                "quote-col-item" => {
-                    let v = input_val("quote-col-item");
-                    app.settings.quote_col_item = v.clone();
-                    if let Some(el) = doc().get_element_by_id("q-col-item") {
-                        el.set_inner_html(&esc(&v));
-                    }
-                }
-                "quote-col-price" => {
-                    let v = input_val("quote-col-price");
-                    app.settings.quote_col_price = v.clone();
-                    if let Some(el) = doc().get_element_by_id("q-col-price") {
-                        el.set_inner_html(&esc(&v));
-                    }
-                }
-                "quote-col-note" => {
-                    let v = input_val("quote-col-note");
-                    app.settings.quote_col_note = v.clone();
-                    if let Some(el) = doc().get_element_by_id("q-col-note") {
-                        el.set_inner_html(&esc(&v));
-                    }
-                }
                 _ => {
-                    // 报价表动态行编辑（quote-item-{idx} / quote-price-{idx} / quote-notes-{idx}）
-                    if let Some(idx_str) = id.strip_prefix("quote-item-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            if idx < app.settings.quote_items.len() {
-                                app.settings.quote_items[idx].item = input_val(&id);
+                    // 月度结算表可编辑单元格 monthly-cell-{idx}-{field}
+                    if let Some(rest) = id.strip_prefix("monthly-cell-") {
+                        if let Some(sep) = rest.rfind('-') {
+                            let idx_str = &rest[..sep];
+                            let field = &rest[sep + 1..];
+                            if let Ok(idx) = idx_str.parse::<usize>() {
+                                if idx < app.monthly_edit_rows.len() {
+                                    let v = input_val(&id);
+                                    match field {
+                                        "room" => app.monthly_edit_rows[idx].room = v,
+                                        "date" => app.monthly_edit_rows[idx].date = v,
+                                        "content" => app.monthly_edit_rows[idx].content = v,
+                                        "price" => app.monthly_edit_rows[idx].price = v,
+                                        "note" => app.monthly_edit_rows[idx].note = v,
+                                        _ => {}
+                                    }
+                                }
                             }
                         }
-                    } else if let Some(idx_str) = id.strip_prefix("quote-price-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            if idx < app.settings.quote_items.len() {
-                                app.settings.quote_items[idx].price_text = input_val(&id);
-                            }
-                            let total: f64 = app
-                                .settings
-                                .quote_items
-                                .iter()
-                                .filter_map(|it| parse_price_plain(&it.price_text))
-                                .sum();
-                            if let Some(el) = doc().get_element_by_id("quote-total-cell") {
-                                el.set_inner_html(&format_plain_num(total));
+                    }
+                    // 报价表列名 quote-colname-{c}
+                    else if let Some(cstr) = id.strip_prefix("quote-colname-") {
+                        if let Ok(c) = cstr.parse::<usize>() {
+                            if c < app.settings.quote_columns.len() {
+                                app.settings.quote_columns[c] = input_val(&id);
                             }
                         }
-                    } else if let Some(idx_str) = id.strip_prefix("quote-notes-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            if idx < app.settings.quote_items.len() {
-                                app.settings.quote_items[idx].notes = input_val(&id);
+                    }
+                    // 报价表单元格 quote-cell-{r}-{c}
+                    else if let Some(rest) = id.strip_prefix("quote-cell-") {
+                        if let Some(sep) = rest.find('-') {
+                            let r_str = &rest[..sep];
+                            let c_str = &rest[sep + 1..];
+                            if let (Ok(r), Ok(c)) =
+                                (r_str.parse::<usize>(), c_str.parse::<usize>())
+                            {
+                                if r < app.settings.quote_rows.len()
+                                    && c < app.settings.quote_columns.len()
+                                {
+                                    if app.settings.quote_rows[r].len() < c + 1 {
+                                        app.settings.quote_rows[r].resize(c + 1, String::new());
+                                    }
+                                    app.settings.quote_rows[r][c] = input_val(&id);
+                                }
                             }
                         }
                     }
@@ -936,6 +992,10 @@ pub fn start_app() {
                     push_subpage(&st, SubPage::SettingsRoot);
                 }
 
+                "open-presets" => {
+                    push_subpage(&st, SubPage::SettingsPresets);
+                }
+
                 "open-export-center" => {
                     push_subpage(&st, SubPage::ExportCenter);
                 }
@@ -980,6 +1040,14 @@ pub fn start_app() {
                         "stats_to" => (
                             DatePickerTarget::StatsTo,
                             app.stats_to.clone().unwrap_or_default(),
+                        ),
+                        "monthly_from" => (
+                            DatePickerTarget::MonthlyFrom,
+                            app.settings.monthly_date_from.clone(),
+                        ),
+                        "monthly_to" => (
+                            DatePickerTarget::MonthlyTo,
+                            app.settings.monthly_date_to.clone(),
                         ),
                         _ => (DatePickerTarget::RecordForm, app.form.repair_date.clone()),
                     };
@@ -1071,6 +1139,18 @@ pub fn start_app() {
                             app.stats_to = Some(ymd);
                             app.stats_preset = StatsRangePreset::Custom;
                         }
+                        DatePickerTarget::MonthlyFrom => {
+                            app.settings.monthly_date_from = ymd;
+                        }
+                        DatePickerTarget::MonthlyTo => {
+                            app.settings.monthly_date_to = ymd;
+                        }
+                    }
+                    if matches!(
+                        target,
+                        DatePickerTarget::MonthlyFrom | DatePickerTarget::MonthlyTo
+                    ) {
+                        rebuild_monthly_rows(&mut app);
                     }
                     drop(app);
                     render_full(&st);
@@ -1092,7 +1172,19 @@ pub fn start_app() {
                             app.stats_to = None;
                             app.stats_preset = StatsRangePreset::Custom;
                         }
+                        DatePickerTarget::MonthlyFrom => {
+                            app.settings.monthly_date_from = String::new();
+                        }
+                        DatePickerTarget::MonthlyTo => {
+                            app.settings.monthly_date_to = String::new();
+                        }
                         DatePickerTarget::RecordForm => {}
+                    }
+                    if matches!(
+                        target,
+                        DatePickerTarget::MonthlyFrom | DatePickerTarget::MonthlyTo
+                    ) {
+                        rebuild_monthly_rows(&mut app);
                     }
                     drop(app);
                     render_full(&st);
@@ -1651,6 +1743,15 @@ pub fn start_app() {
                 }
 
                 // ===== 对账统计页 =====
+                "set-stats-style" => {
+                    let style: u32 = btn
+                        .get_attribute("data-style")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let mut next = st.borrow().settings.clone();
+                    next.stats_style = style;
+                    save_settings_and_refresh(&st, next);
+                }
                 "set-stats-preset" => {
                     let code = btn.get_attribute("data-preset").unwrap_or_default();
                     let mut app = st.borrow_mut();
@@ -1781,7 +1882,8 @@ pub fn start_app() {
                 "add-quote-row" => {
                     let settings = {
                         let mut app = st.borrow_mut();
-                        app.settings.quote_items.push(QuoteItem::default());
+                        let cols = app.settings.quote_columns.len().max(1);
+                        app.settings.quote_rows.push(vec![String::new(); cols]);
                         app.settings.clone()
                     };
                     render_full(&st);
@@ -1796,8 +1898,48 @@ pub fn start_app() {
                     {
                         let settings = {
                             let mut app = st.borrow_mut();
-                            if idx < app.settings.quote_items.len() {
-                                app.settings.quote_items.remove(idx);
+                            if idx < app.settings.quote_rows.len() {
+                                app.settings.quote_rows.remove(idx);
+                            }
+                            app.settings.clone()
+                        };
+                        render_full(&st);
+                        spawn_local(async move {
+                            let _ = api_save_settings(&settings).await;
+                        });
+                    }
+                }
+                "add-quote-col" => {
+                    let settings = {
+                        let mut app = st.borrow_mut();
+                        let name = format!("项目{}", app.settings.quote_columns.len() + 1);
+                        app.settings.quote_columns.push(name);
+                        for row in &mut app.settings.quote_rows {
+                            row.push(String::new());
+                        }
+                        app.settings.clone()
+                    };
+                    render_full(&st);
+                    spawn_local(async move {
+                        let _ = api_save_settings(&settings).await;
+                    });
+                }
+                "del-quote-col" => {
+                    if let Some(c) = btn
+                        .get_attribute("data-col")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        let settings = {
+                            let mut app = st.borrow_mut();
+                            if app.settings.quote_columns.len() > 1
+                                && c < app.settings.quote_columns.len()
+                            {
+                                app.settings.quote_columns.remove(c);
+                                for row in &mut app.settings.quote_rows {
+                                    if c < row.len() {
+                                        row.remove(c);
+                                    }
+                                }
                             }
                             app.settings.clone()
                         };
@@ -1819,8 +1961,23 @@ pub fn start_app() {
                         "presets" => push_subpage(&st, SubPage::SettingsPresets),
                         "data" => push_subpage(&st, SubPage::SettingsData),
                         "trash" => push_subpage(&st, SubPage::RecycleBin),
-                        "monthly" => push_subpage(&st, SubPage::ExportMonthly),
-                        "quote" => push_subpage(&st, SubPage::QuoteTable),
+                        "monthly" => {
+                            {
+                                let mut app = st.borrow_mut();
+                                rebuild_monthly_rows(&mut app);
+                            }
+                            push_subpage(&st, SubPage::ExportMonthly);
+                        }
+                        "quote" => {
+                            {
+                                let mut app = st.borrow_mut();
+                                // 保证报价表至少有一列
+                                if app.settings.quote_columns.is_empty() {
+                                    app.settings.quote_columns = repair_core::models::default_quote_columns();
+                                }
+                            }
+                            push_subpage(&st, SubPage::QuoteTable);
+                        }
                         _ => {}
                     }
                 }

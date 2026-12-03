@@ -152,15 +152,19 @@ impl ContentPreset {
     }
 }
 
-/// 报价表条目（产品/维修项目、价格、备注）
+/// 月度结算表的一行数据（用于数据源筛选后的可编辑副本）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct QuoteItem {
+pub struct MonthlyRow {
     #[serde(default)]
-    pub item: String,
+    pub room: String,
     #[serde(default)]
-    pub price_text: String,
+    pub date: String,
     #[serde(default)]
-    pub notes: String,
+    pub content: String,
+    #[serde(default)]
+    pub price: String,
+    #[serde(default)]
+    pub note: String,
 }
 
 fn default_monthly_header() -> String {
@@ -179,32 +183,36 @@ fn default_quote_filename() -> String {
     "维修报价表".to_string()
 }
 
-fn default_col_date() -> String {
-    "维修日期".to_string()
+fn default_col_room() -> String {
+    "房间号".to_string()
 }
 
-fn default_col_customer() -> String {
-    "客户名称".to_string()
+fn default_col_date() -> String {
+    "时间".to_string()
 }
 
 fn default_col_content() -> String {
-    "维修项目".to_string()
+    "维修内容".to_string()
 }
 
 fn default_col_amount() -> String {
-    "金额(元)".to_string()
+    "单价".to_string()
 }
 
 fn default_col_note() -> String {
     "备注".to_string()
 }
 
-fn default_col_item() -> String {
-    "产品名称 / 维修项目".to_string()
+pub fn default_quote_columns() -> Vec<String> {
+    vec![
+        "产品名称 / 维修项目".to_string(),
+        "价格".to_string(),
+        "备注".to_string(),
+    ]
 }
 
-fn default_col_price() -> String {
-    "价格".to_string()
+fn default_payment_status() -> PaymentStatus {
+    PaymentStatus::Unpaid
 }
 
 pub fn format_cents_compact(cents: i64) -> String {
@@ -260,7 +268,7 @@ pub struct AppSettings {
     pub color_seed: ColorSeed,
     #[serde(default = "default_company_type")]
     pub default_customer_type: CustomerType,
-    #[serde(default)]
+    #[serde(default = "default_payment_status")]
     pub default_payment_status: PaymentStatus,
     #[serde(default = "default_true")]
     pub show_record_timestamps: bool,
@@ -285,9 +293,12 @@ pub struct AppSettings {
     /// 报价表导出标题（可自定义表头）
     #[serde(default = "default_quote_header")]
     pub quote_header: String,
-    /// 报价表条目列表
+    /// 报价表列名（顶栏项目，可自由增删）
+    #[serde(default = "default_quote_columns")]
+    pub quote_columns: Vec<String>,
+    /// 报价表行数据（每行与列对齐）
     #[serde(default)]
-    pub quote_items: Vec<QuoteItem>,
+    pub quote_rows: Vec<Vec<String>>,
     /// 删除时要求输入「确认删除」二次确认（默认开启）
     #[serde(default = "default_true")]
     pub confirm_delete_required: bool,
@@ -295,10 +306,10 @@ pub struct AppSettings {
     #[serde(default = "default_monthly_filename")]
     pub monthly_settlement_filename: String,
     /// 月度结算表各列标题
+    #[serde(default = "default_col_room")]
+    pub monthly_col_room: String,
     #[serde(default = "default_col_date")]
     pub monthly_col_date: String,
-    #[serde(default = "default_col_customer")]
-    pub monthly_col_customer: String,
     #[serde(default = "default_col_content")]
     pub monthly_col_content: String,
     #[serde(default = "default_col_amount")]
@@ -311,16 +322,27 @@ pub struct AppSettings {
     /// 月度结算表是否显示总计
     #[serde(default = "default_true")]
     pub monthly_show_total: bool,
+    /// 月度结算表备注栏留空（一键清空备注）
+    #[serde(default)]
+    pub monthly_blank_notes: bool,
+    /// 月度结算表内容可编辑（预览单元格可改）
+    #[serde(default = "default_true")]
+    pub monthly_editable: bool,
+    /// 月度结算表数据源：客户 ID（空 = 全部客户）
+    #[serde(default)]
+    pub monthly_customer_id: String,
+    /// 月度结算表数据源：起始日期
+    #[serde(default)]
+    pub monthly_date_from: String,
+    /// 月度结算表数据源：结束日期
+    #[serde(default)]
+    pub monthly_date_to: String,
     /// 报价表导出文件名
     #[serde(default = "default_quote_filename")]
     pub quote_filename: String,
-    /// 报价表各列标题
-    #[serde(default = "default_col_item")]
-    pub quote_col_item: String,
-    #[serde(default = "default_col_price")]
-    pub quote_col_price: String,
-    #[serde(default = "default_col_note")]
-    pub quote_col_note: String,
+    /// 对账统计页样式（0 经典卡片 / 1 现代渐变 / 2 极简列表）
+    #[serde(default)]
+    pub stats_style: u32,
 }
 
 fn default_company_type() -> CustomerType {
@@ -333,7 +355,7 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::System,
             color_seed: ColorSeed::Blue,
             default_customer_type: CustomerType::Company,
-            default_payment_status: PaymentStatus::Paid,
+            default_payment_status: PaymentStatus::Unpaid,
             show_record_timestamps: true,
             confirm_before_discard: true,
             trash_enabled: true,
@@ -343,20 +365,24 @@ impl Default for AppSettings {
             shop_name: String::new(),
             monthly_settlement_header: default_monthly_header(),
             quote_header: default_quote_header(),
-            quote_items: Vec::new(),
+            quote_columns: default_quote_columns(),
+            quote_rows: Vec::new(),
             confirm_delete_required: true,
             monthly_settlement_filename: default_monthly_filename(),
+            monthly_col_room: default_col_room(),
             monthly_col_date: default_col_date(),
-            monthly_col_customer: default_col_customer(),
             monthly_col_content: default_col_content(),
             monthly_col_amount: default_col_amount(),
             monthly_col_note: default_col_note(),
             monthly_show_subtotal: true,
             monthly_show_total: true,
+            monthly_blank_notes: false,
+            monthly_editable: true,
+            monthly_customer_id: String::new(),
+            monthly_date_from: String::new(),
+            monthly_date_to: String::new(),
             quote_filename: default_quote_filename(),
-            quote_col_item: default_col_item(),
-            quote_col_price: default_col_price(),
-            quote_col_note: default_col_note(),
+            stats_style: 0,
         }
     }
 }

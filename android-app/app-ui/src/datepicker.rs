@@ -15,6 +15,8 @@ pub enum DatePickerTarget {
     FilterTo,
     StatsFrom,
     StatsTo,
+    MonthlyFrom,
+    MonthlyTo,
 }
 
 impl DatePickerTarget {
@@ -26,6 +28,8 @@ impl DatePickerTarget {
             DatePickerTarget::FilterTo => "选择结束日期",
             DatePickerTarget::StatsFrom => "对账起始日期",
             DatePickerTarget::StatsTo => "对账结束日期",
+            DatePickerTarget::MonthlyFrom => "结算起始日期",
+            DatePickerTarget::MonthlyTo => "结算结束日期",
         }
     }
 

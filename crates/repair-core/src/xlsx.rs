@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use crate::models::{QuoteItem, RepairRecord};
+use crate::models::MonthlyRow;
 
 // ============================ 基础数据模型 ============================
 
@@ -377,18 +377,20 @@ fn format_month_label(ym: &str) -> String {
 }
 
 /// 生成「维修月度结算表」：按月分组展示明细，每月末尾汇总当月金额，末尾总计。
+/// 数据源为已筛选并可选编辑的 `MonthlyRow` 行集合。
 #[allow(clippy::too_many_arguments)]
 pub fn build_monthly_settlement_xlsx(
     title: &str,
     shop_name: &str,
+    col_room: &str,
     col_date: &str,
-    col_customer: &str,
     col_content: &str,
     col_amount: &str,
     col_note: &str,
     show_subtotal: bool,
     show_total: bool,
-    records: &[RepairRecord],
+    blank_notes: bool,
+    data: &[MonthlyRow],
 ) -> Vec<u8> {
     let title = if title.trim().is_empty() {
         "维修月度结算表".to_string()
@@ -413,22 +415,19 @@ pub fn build_monthly_settlement_xlsx(
     }
 
     rows.push(vec![
+        CellValue::Header(col_room.to_string()),
         CellValue::Header(col_date.to_string()),
-        CellValue::Header(col_customer.to_string()),
         CellValue::Header(col_content.to_string()),
         CellValue::Header(col_amount.to_string()),
         CellValue::Header(col_note.to_string()),
     ]);
 
-    let mut active: Vec<&RepairRecord> = records.iter().filter(|r| !r.is_deleted()).collect();
-    active.sort_by(|a, b| a.repair_date.cmp(&b.repair_date).then_with(|| a.id.cmp(&b.id)));
-
-    let mut total_cents = 0i64;
-
+    // 按时间列（date）YYYY-MM 分组，月内保持输入顺序
+    let mut total = 0.0f64;
     let mut months: Vec<String> = Vec::new();
-    for r in &active {
-        let m = if r.repair_date.len() >= 7 {
-            r.repair_date[..7].to_string()
+    for r in data {
+        let m = if r.date.len() >= 7 {
+            r.date[..7].to_string()
         } else {
             "未分组".to_string()
         };
@@ -438,22 +437,25 @@ pub fn build_monthly_settlement_xlsx(
     }
 
     for m in months {
-        let mut m_cents = 0i64;
-        for r in active.iter().filter(|r| r.repair_date.starts_with(&m)) {
-            m_cents += r.unit_price_cents;
-            let cust = if r.company_name.trim().is_empty() {
-                r.customer_name.clone()
-            } else if r.customer_name.trim().is_empty() {
-                r.company_name.clone()
+        let mut m_total = 0.0f64;
+        for r in data.iter().filter(|r| r.date.starts_with(&m)) {
+            let price = parse_money(&r.price).unwrap_or(0.0);
+            m_total += price;
+            let note = if blank_notes {
+                String::new()
             } else {
-                format!("{} {}", r.company_name.trim(), r.customer_name.trim())
+                r.note.clone()
+            };
+            let price_cell = match parse_money(&r.price) {
+                Some(v) => CellValue::Money(v),
+                None => CellValue::Text(r.price.clone()),
             };
             rows.push(vec![
-                CellValue::Text(r.repair_date.clone()),
-                CellValue::Text(cust),
-                CellValue::Text(r.repair_content.clone()),
-                CellValue::Money(r.unit_price_cents as f64 / 100.0),
-                CellValue::Text(r.notes.clone()),
+                CellValue::Text(r.room.clone()),
+                CellValue::Text(r.date.clone()),
+                CellValue::Text(r.content.clone()),
+                price_cell,
+                CellValue::Text(note),
             ]);
         }
         if show_subtotal {
@@ -463,22 +465,22 @@ pub fn build_monthly_settlement_xlsx(
                 CellValue::SubtotalLabel(format!("{} 合计", month_label)),
                 CellValue::SubtotalLabel(String::new()),
                 CellValue::SubtotalLabel(String::new()),
-                CellValue::SubtotalMoney(m_cents as f64 / 100.0),
+                CellValue::SubtotalMoney(m_total),
                 CellValue::SubtotalLabel(String::new()),
             ]);
             let merge_end = rows.len();
             merges.push(format!("A{}:C{}", merge_start, merge_end));
         }
-        total_cents += m_cents;
+        total += m_total;
     }
 
-    if show_total && !active.is_empty() {
+    if show_total && !data.is_empty() {
         let merge_start = rows.len() + 1;
         rows.push(vec![
             CellValue::SubtotalLabel("总计".to_string()),
             CellValue::SubtotalLabel(String::new()),
             CellValue::SubtotalLabel(String::new()),
-            CellValue::SubtotalMoney(total_cents as f64 / 100.0),
+            CellValue::SubtotalMoney(total),
             CellValue::SubtotalLabel(String::new()),
         ]);
         let merge_end = rows.len();
@@ -488,20 +490,18 @@ pub fn build_monthly_settlement_xlsx(
     let sheet = Sheet {
         name: "月度结算".to_string(),
         rows,
-        col_widths: vec![13.0, 22.0, 40.0, 13.0, 20.0],
+        col_widths: vec![13.0, 14.0, 36.0, 13.0, 20.0],
         merges,
     };
     build_xlsx(&[sheet])
 }
 
-/// 生成「维修报价表」：产品/维修项目、价格、备注，末尾价格合计。
+/// 生成「维修报价表」：列可自由增删（动态顶栏），行数据与列对齐，价格列自动合计。
 pub fn build_quote_xlsx(
     title: &str,
     shop_name: &str,
-    col_item: &str,
-    col_price: &str,
-    col_note: &str,
-    items: &[QuoteItem],
+    columns: &[String],
+    data: &[Vec<String>],
 ) -> Vec<u8> {
     let title = if title.trim().is_empty() {
         "维修报价表".to_string()
@@ -509,9 +509,9 @@ pub fn build_quote_xlsx(
         title.trim().to_string()
     };
 
+    let col_count = columns.len().max(1);
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
     let mut merges: Vec<String> = Vec::new();
-    let col_count = 3;
 
     rows.push(vec![CellValue::Title(title.clone())]);
     merges.push(format!("A1:{}1", col_letter(col_count - 1)));
@@ -525,46 +525,60 @@ pub fn build_quote_xlsx(
         merges.push(format!("A2:{}2", col_letter(col_count - 1)));
     }
 
-    rows.push(vec![
-        CellValue::Header(col_item.to_string()),
-        CellValue::Header(col_price.to_string()),
-        CellValue::Header(col_note.to_string()),
-    ]);
+    let mut header = Vec::new();
+    for c in columns {
+        header.push(CellValue::Header(c.clone()));
+    }
+    rows.push(header);
 
+    // 找到价格列（列名含「价」），用于合计
+    let price_col = columns.iter().position(|c| c.contains('价'));
     let mut total: f64 = 0.0;
     let mut has_total = false;
-    for it in items {
-        if it.item.trim().is_empty() && it.price_text.trim().is_empty() && it.notes.trim().is_empty()
-        {
+
+    for row in data {
+        if row.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
-        let price_cell = match parse_money(&it.price_text) {
-            Some(v) => {
-                has_total = true;
-                total += v;
-                CellValue::Money(v)
+        let mut cells: Vec<CellValue> = Vec::new();
+        for (ci, _c) in columns.iter().enumerate() {
+            let val = row.get(ci).cloned().unwrap_or_default();
+            if price_col == Some(ci) {
+                match parse_money(&val) {
+                    Some(v) => {
+                        has_total = true;
+                        total += v;
+                        cells.push(CellValue::Money(v));
+                    }
+                    None => cells.push(CellValue::Text(val)),
+                }
+            } else {
+                cells.push(CellValue::Text(val));
             }
-            None => CellValue::Text(it.price_text.clone()),
-        };
-        rows.push(vec![
-            CellValue::Text(it.item.clone()),
-            price_cell,
-            CellValue::Text(it.notes.clone()),
-        ]);
+        }
+        rows.push(cells);
     }
 
     if has_total {
-        rows.push(vec![
-            CellValue::SubtotalLabel("合计".to_string()),
-            CellValue::SubtotalMoney(total),
-            CellValue::SubtotalLabel(String::new()),
-        ]);
+        if let Some(pc) = price_col {
+            let mut sum_row: Vec<CellValue> = Vec::new();
+            for ci in 0..col_count {
+                if ci == 0 {
+                    sum_row.push(CellValue::SubtotalLabel("合计".to_string()));
+                } else if ci == pc {
+                    sum_row.push(CellValue::SubtotalMoney(total));
+                } else {
+                    sum_row.push(CellValue::SubtotalLabel(String::new()));
+                }
+            }
+            rows.push(sum_row);
+        }
     }
 
     let sheet = Sheet {
         name: "报价表".to_string(),
         rows,
-        col_widths: vec![40.0, 14.0, 24.0],
+        col_widths: vec![22.0; col_count],
         merges,
     };
     build_xlsx(&[sheet])
@@ -573,27 +587,14 @@ pub fn build_quote_xlsx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CustomerType, PaymentStatus};
 
-    fn sample_record() -> RepairRecord {
-        RepairRecord {
-            id: "r1".into(),
-            customer_id: "c1".into(),
-            customer_type: CustomerType::Company,
-            customer_name: "王工".into(),
-            customer_phone: "13800138000".into(),
-            company_name: "星辰科技".into(),
-            room_number: "302".into(),
-            repair_date: "2026-12-01".into(),
-            repair_content: "空调检修".into(),
-            unit_price_cents: 12000,
-            unit_price: 120.0,
-            notes: "月结".into(),
-            payment_status: PaymentStatus::Unpaid,
-            created_at: 1,
-            updated_at: 1,
-            deleted_at: None,
-            purged: false,
+    fn sample_row() -> MonthlyRow {
+        MonthlyRow {
+            room: "302".into(),
+            date: "2026-12-01".into(),
+            content: "空调检修".into(),
+            price: "120".into(),
+            note: "月结".into(),
         }
     }
 
@@ -615,14 +616,15 @@ mod tests {
         let monthly = build_monthly_settlement_xlsx(
             "结算表",
             "维修店",
-            "维修日期",
-            "客户名称",
-            "维修项目",
-            "金额(元)",
+            "房间号",
+            "时间",
+            "维修内容",
+            "单价",
             "备注",
             true,
             true,
-            &[sample_record()],
+            false,
+            &[sample_row()],
         );
         assert!(monthly.len() > 100);
         assert_eq!(&monthly[0..4], &[0x50, 0x4B, 0x03, 0x04]);
@@ -630,14 +632,16 @@ mod tests {
         let quote = build_quote_xlsx(
             "报价表",
             "维修店",
-            "产品名称 / 维修项目",
-            "价格",
-            "备注",
-            &[QuoteItem {
-                item: "修空调".into(),
-                price_text: "120".into(),
-                notes: String::new(),
-            }],
+            &[
+                "产品名称 / 维修项目".to_string(),
+                "价格".to_string(),
+                "备注".to_string(),
+            ],
+            &[vec![
+                "修空调".to_string(),
+                "120".to_string(),
+                String::new(),
+            ]],
         );
         assert!(quote.len() > 100);
         assert_eq!(&quote[0..4], &[0x50, 0x4B, 0x03, 0x04]);

@@ -2,8 +2,8 @@
 
 use repair_core::models::{
     compute_trash_remaining_days, format_datetime_utc8, format_short_md_hm_utc8, ColorSeed,
-    CustomerType, PaymentStatus, RecordFilter, RemoteBackupInfo, RepairRecord, SyncVault,
-    ThemeMode, WebDavConfig,
+    CustomerType, MonthlyRow, PaymentStatus, RecordFilter, RemoteBackupInfo, RepairRecord,
+    SyncVault, ThemeMode, WebDavConfig,
 };
 use repair_core::query::{
     compute_stats, customer_recent_rooms, query_customers, query_records, query_trashed_customers,
@@ -143,6 +143,9 @@ pub struct UiApp {
 
     // 客户详情页维修记录搜索
     pub cust_detail_search: String,
+
+    // 月度结算表编辑副本（数据源筛选后可编辑的行）
+    pub monthly_edit_rows: Vec<MonthlyRow>,
 
     // 二级编辑表单状态
     pub form: RecordFormState,
@@ -336,9 +339,10 @@ pub fn render_app_shell(
         RootTab::Records => (
             "维修记录",
             format!(
-                r#"{sync}<button type="button" class="m3-icon-btn" data-action="open-export-center" title="导出表格">{dl}</button><button type="button" class="m3-icon-btn" data-action="open-settings" title="设置">{settings_ico}</button>"#,
+                r#"{sync}<button type="button" class="m3-icon-btn" data-action="open-export-center" title="导出表格">{dl}</button><button type="button" class="m3-icon-btn" data-action="open-presets" title="常用快捷词条">{bm}</button><button type="button" class="m3-icon-btn" data-action="open-settings" title="设置">{settings_ico}</button>"#,
                 sync = sync_icon_btn,
                 dl = icon("download"),
+                bm = icon("bookmark"),
                 settings_ico = icon("nav_settings")
             ),
             render_records_root(app, today_ymd, month_start_ymd, current_ym),
@@ -1279,8 +1283,117 @@ fn render_stats_root(app: &UiApp, current_ym: &str) -> String {
         )
     };
 
+    let style_seg = {
+        let s0 = if app.settings.stats_style == 0 { "active" } else { "" };
+        let s1 = if app.settings.stats_style == 1 { "active" } else { "" };
+        let s2 = if app.settings.stats_style == 2 { "active" } else { "" };
+        format!(
+            r#"<div class="m3-segmented cols-3" style="margin-bottom:2px;">
+                <button type="button" class="m3-seg-item {s0}" data-action="set-stats-style" data-style="0">经典</button>
+                <button type="button" class="m3-seg-item {s1}" data-action="set-stats-style" data-style="1">渐变</button>
+                <button type="button" class="m3-seg-item {s2}" data-action="set-stats-style" data-style="2">极简</button>
+            </div>"#,
+            s0 = s0,
+            s1 = s1,
+            s2 = s2,
+        )
+    };
+
+    let share_btn = format!(
+        r#"<button type="button" class="m3-btn-tonal" data-action="share-stats-statement">{ico_share} 复制/分享对账单</button>"#,
+        ico_share = icon("share")
+    );
+    let export_btn = format!(
+        r#"<button type="button" class="m3-btn-outlined" data-action="export-stats-csv">{ico_dl} 导出 CSV 表格</button>"#,
+        ico_dl = icon("download")
+    );
+
+    let kpi_classic = format!(
+        r#"
+        <section class="m3-section-card">
+            <h2 class="m3-section-title">时段收支总览</h2>
+            <div class="m3-grid-2">
+                <div class="m3-sum-item"><span class="m3-sum-lbl">总金额 ({cnt} 单)</span><span class="m3-sum-val primary" style="font-size:22px;">¥{tot}</span></div>
+                <div class="m3-sum-item"><span class="m3-sum-lbl">待收账款</span><span class="m3-sum-val unpaid" style="font-size:22px;">¥{unpaid}</span></div>
+                <div class="m3-sum-item"><span class="m3-sum-lbl">已结清金额</span><span class="m3-sum-val" style="color:var(--md-paid-fg);">¥{paid}</span></div>
+                <div class="m3-sum-item"><span class="m3-sum-lbl">客户结构</span><span class="m3-sum-val" style="font-size:14.5px;">公司 {comp} · 个人 {pers}</span></div>
+            </div>
+            <div class="m3-grid-2" style="margin-top:4px;">{share}{export}</div>
+        </section>"#,
+        cnt = stats.total_records,
+        tot = format_cents_yuan(stats.total_amount_cents),
+        unpaid = format_cents_yuan(stats.unpaid_amount_cents),
+        paid = format_cents_yuan(stats.paid_amount_cents),
+        comp = stats.company_records,
+        pers = stats.personal_records,
+        share = share_btn,
+        export = export_btn,
+    );
+
+    let kpi_modern = format!(
+        r#"
+        <section class="m3-stats-hero">
+            <div class="m3-stats-hero-top">
+                <div>
+                    <span class="m3-stats-hero-lbl">时段总收入</span>
+                    <span class="m3-stats-hero-big">¥{tot}</span>
+                    <span class="m3-stats-hero-sub">共 {cnt} 单 · 公司 {comp} 单 · 个人 {pers} 单</span>
+                </div>
+                <div class="m3-stats-ring" style="--p:{pct}%;"><span>{pct}%</span></div>
+            </div>
+            <div class="m3-stats-hero-grid">
+                <div class="m3-stats-hero-cell paid"><span>已结清</span><b>¥{paid}</b></div>
+                <div class="m3-stats-hero-cell unpaid"><span>待收账款</span><b>¥{unpaid}</b></div>
+            </div>
+            <div class="m3-grid-2" style="margin-top:10px;">{share}{export}</div>
+        </section>"#,
+        cnt = stats.total_records,
+        tot = format_cents_yuan(stats.total_amount_cents),
+        unpaid = format_cents_yuan(stats.unpaid_amount_cents),
+        paid = format_cents_yuan(stats.paid_amount_cents),
+        comp = stats.company_records,
+        pers = stats.personal_records,
+        pct = {
+            if stats.total_amount_cents > 0 {
+                (stats.paid_amount_cents * 100 / stats.total_amount_cents).clamp(0, 100)
+            } else {
+                0
+            }
+        },
+        share = share_btn,
+        export = export_btn,
+    );
+
+    let kpi_minimal = format!(
+        r#"
+        <section class="m3-section-card" style="padding:16px;">
+            <div style="display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;">
+                <div><div style="font-size:13px;color:var(--md-on-surface-variant);">总收入</div><div style="font-size:26px;font-weight:800;">¥{tot}</div></div>
+                <div><div style="font-size:13px;color:var(--md-on-surface-variant);">待收</div><div style="font-size:20px;font-weight:700;color:var(--md-unpaid-fg);">¥{unpaid}</div></div>
+                <div><div style="font-size:13px;color:var(--md-on-surface-variant);">已结</div><div style="font-size:20px;font-weight:700;color:var(--md-paid-fg);">¥{paid}</div></div>
+                <div style="margin-left:auto;font-size:13px;color:var(--md-on-surface-variant);">{cnt} 单 · 公司 {comp} · 个人 {pers}</div>
+            </div>
+            <div class="m3-grid-2" style="margin-top:12px;">{share}{export}</div>
+        </section>"#,
+        cnt = stats.total_records,
+        tot = format_cents_yuan(stats.total_amount_cents),
+        unpaid = format_cents_yuan(stats.unpaid_amount_cents),
+        paid = format_cents_yuan(stats.paid_amount_cents),
+        comp = stats.company_records,
+        pers = stats.personal_records,
+        share = share_btn,
+        export = export_btn,
+    );
+
+    let kpi = match app.settings.stats_style {
+        1 => kpi_modern,
+        2 => kpi_minimal,
+        _ => kpi_classic,
+    };
+
     format!(
         r#"
+        {style_seg}
         <div class="m3-chip-scroll">
             {p1}{p2}{p3}{p4}
         </div>
@@ -1290,51 +1403,21 @@ fn render_stats_root(app: &UiApp, current_ym: &str) -> String {
             {dp_sto}
         </div>
 
-        <section class="m3-section-card">
-            <h2 class="m3-section-title">时段收支总览</h2>
-            <div class="m3-grid-2">
-                <div class="m3-sum-item">
-                    <span class="m3-sum-lbl">总金额 ({cnt} 单)</span>
-                    <span class="m3-sum-val primary" style="font-size:22px;">¥{tot}</span>
-                </div>
-                <div class="m3-sum-item">
-                    <span class="m3-sum-lbl">待收账款</span>
-                    <span class="m3-sum-val unpaid" style="font-size:22px;">¥{unpaid}</span>
-                </div>
-                <div class="m3-sum-item">
-                    <span class="m3-sum-lbl">已结清金额</span>
-                    <span class="m3-sum-val" style="color:var(--md-paid-fg);">¥{paid}</span>
-                </div>
-                <div class="m3-sum-item">
-                    <span class="m3-sum-lbl">客户结构</span>
-                    <span class="m3-sum-val" style="font-size:14.5px;">公司 {comp} · 个人 {pers}</span>
-                </div>
-            </div>
-            <div class="m3-grid-2" style="margin-top:4px;">
-                <button type="button" class="m3-btn-tonal" data-action="share-stats-statement">{ico_share} 复制/分享对账单</button>
-                <button type="button" class="m3-btn-outlined" data-action="export-stats-csv">{ico_dl} 导出 CSV 表格</button>
-            </div>
-        </section>
+        {kpi}
 
         <div class="m3-group-header">待结账客户汇总</div>
         <div class="m3-settings-group">
             {unpaid_section}
         </div>
         "#,
+        style_seg = style_seg,
         p1 = pchip(StatsRangePreset::ThisMonth, "this_month", "本月"),
         p2 = pchip(StatsRangePreset::PrevMonth, "prev_month", "上月"),
         p3 = pchip(StatsRangePreset::ThisYear, "this_year", "本年"),
         p4 = pchip(StatsRangePreset::All, "all", "全部时间"),
         dp_sfrom = render_date_trigger("stats_from", app.stats_from.as_deref(), "起始日期"),
         dp_sto = render_date_trigger("stats_to", app.stats_to.as_deref(), "结束日期"),
-        cnt = stats.total_records,
-        tot = format_cents_yuan(stats.total_amount_cents),
-        unpaid = format_cents_yuan(stats.unpaid_amount_cents),
-        paid = format_cents_yuan(stats.paid_amount_cents),
-        comp = stats.company_records,
-        pers = stats.personal_records,
-        ico_share = icon("share"),
-        ico_dl = icon("download"),
+        kpi = kpi,
         unpaid_section = unpaid_section,
     )
 }
@@ -1925,7 +2008,7 @@ fn render_settings_root(app: &UiApp) -> String {
             <div class="m3-list-item">
                 <div class="m3-item-ico">{ico_info}</div>
                 <div class="m3-item-main">
-                    <div class="m3-item-title">FixLog v1.2.0</div>
+                    <div class="m3-item-title">FixLog v1.0.1</div>
                     <div class="m3-item-sub">{rec_cnt} 条维修记录 · {cust_cnt} 位客户档案</div>
                 </div>
             </div>
@@ -1970,19 +2053,46 @@ fn render_monthly_export_page(app: &UiApp) -> String {
     let s = &app.settings;
     let header = &s.monthly_settlement_header;
     let filename = &s.monthly_settlement_filename;
+    let col_room = &s.monthly_col_room;
     let col_date = &s.monthly_col_date;
-    let col_customer = &s.monthly_col_customer;
     let col_content = &s.monthly_col_content;
     let col_amount = &s.monthly_col_amount;
     let col_note = &s.monthly_col_note;
 
-    let mut active: Vec<&RepairRecord> = app.vault.records.iter().filter(|r| !r.is_deleted()).collect();
-    active.sort_by(|a, b| a.repair_date.cmp(&b.repair_date).then_with(|| a.id.cmp(&b.id)));
+    let mut cust_opts = String::from(r#"<option value="">全部客户</option>"#);
+    for c in query_customers(&app.vault.customers, None, None) {
+        let sel = if app.settings.monthly_customer_id == c.id {
+            "selected"
+        } else {
+            ""
+        };
+        cust_opts.push_str(&format!(
+            r#"<option value="{}" {}>{}</option>"#,
+            esc(&c.id),
+            sel,
+            esc(&c.display_title())
+        ));
+    }
+
+    let from_label = if s.monthly_date_from.trim().is_empty() {
+        "起始日期".to_string()
+    } else {
+        s.monthly_date_from.clone()
+    };
+    let to_label = if s.monthly_date_to.trim().is_empty() {
+        "结束日期".to_string()
+    } else {
+        s.monthly_date_to.clone()
+    };
+
+    // 预览表格构建（按月分组，支持单元格编辑）
+    let editable = s.monthly_editable;
+    let blank_notes = s.monthly_blank_notes;
 
     let mut months: Vec<String> = Vec::new();
-    for r in &active {
-        let m = if r.repair_date.len() >= 7 {
-            r.repair_date[..7].to_string()
+    for r in &app.monthly_edit_rows {
+        let m = if r.date.len() >= 7 {
+            r.date[..7].to_string()
         } else {
             "未分组".to_string()
         };
@@ -1992,41 +2102,62 @@ fn render_monthly_export_page(app: &UiApp) -> String {
     }
 
     let mut body_rows = String::new();
-    let mut total_cents = 0i64;
+    let mut total = 0.0f64;
     for m in &months {
-        let mut m_cents = 0i64;
-        for r in active.iter().filter(|r| r.repair_date.starts_with(m)) {
-            m_cents += r.unit_price_cents;
-            let cust = if r.company_name.trim().is_empty() {
-                r.customer_name.clone()
-            } else if r.customer_name.trim().is_empty() {
-                r.company_name.clone()
+        let mut m_total = 0.0f64;
+        for (idx, r) in app
+            .monthly_edit_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.date.starts_with(m))
+        {
+            let price = parse_price_plain(&r.price).unwrap_or(0.0);
+            m_total += price;
+            let note = if blank_notes {
+                String::new()
             } else {
-                format!("{} {}", r.company_name.trim(), r.customer_name.trim())
+                r.note.clone()
             };
-            body_rows.push_str(&format!(
-                r#"<tr><td>{}</td><td>{}</td><td>{}</td><td class="num">{}</td><td>{}</td></tr>"#,
-                esc(&r.repair_date),
-                esc(&cust),
-                esc(&r.repair_content),
-                format_cents_yuan(r.unit_price_cents),
-                esc(&r.notes),
-            ));
+            if editable {
+                body_rows.push_str(&format!(
+                    r#"<tr>
+                        <td><input id="monthly-cell-{idx}-room" class="m3-input m3-table-input" value="{room}" /></td>
+                        <td><input id="monthly-cell-{idx}-date" class="m3-input m3-table-input" value="{date}" /></td>
+                        <td><input id="monthly-cell-{idx}-content" class="m3-input m3-table-input" value="{content}" /></td>
+                        <td><input id="monthly-cell-{idx}-price" class="m3-input m3-table-input num" value="{price}" /></td>
+                        <td><input id="monthly-cell-{idx}-note" class="m3-input m3-table-input" value="{note}" /></td>
+                    </tr>"#,
+                    idx = idx,
+                    room = esc(&r.room),
+                    date = esc(&r.date),
+                    content = esc(&r.content),
+                    price = esc(&r.price),
+                    note = esc(&note),
+                ));
+            } else {
+                body_rows.push_str(&format!(
+                    r#"<tr><td>{}</td><td>{}</td><td>{}</td><td class="num">{}</td><td>{}</td></tr>"#,
+                    esc(&r.room),
+                    esc(&r.date),
+                    esc(&r.content),
+                    esc(&r.price),
+                    esc(&note),
+                ));
+            }
         }
         if s.monthly_show_subtotal {
-            let label = format_month_label_cn(m);
             body_rows.push_str(&format!(
                 r#"<tr class="subtotal"><td colspan="3">{} 合计</td><td class="num">{}</td><td></td></tr>"#,
-                label,
-                format_cents_yuan(m_cents)
+                format_month_label_cn(m),
+                format_plain_num(m_total)
             ));
         }
-        total_cents += m_cents;
+        total += m_total;
     }
-    let total_row = if s.monthly_show_total && !active.is_empty() {
+    let total_row = if s.monthly_show_total && !app.monthly_edit_rows.is_empty() {
         format!(
             r#"<tr class="total"><td colspan="3">总计</td><td class="num">{}</td><td></td></tr>"#,
-            format_cents_yuan(total_cents)
+            format_plain_num(total)
         )
     } else {
         String::new()
@@ -2034,6 +2165,18 @@ fn render_monthly_export_page(app: &UiApp) -> String {
 
     format!(
         r#"
+        <div class="m3-settings-group">
+            <div class="m3-item-title" style="padding:12px 14px 4px;">数据源 · 给谁开结算表</div>
+            <div style="padding:0 14px 12px;">
+                <label class="m3-label">客户 / 公司</label>
+                <select id="monthly-customer-select" class="m3-select">{cust_opts}</select>
+                <div class="m3-grid-2" style="margin-top:8px;">
+                    <button type="button" class="m3-date-trigger" data-action="open-dp" data-target="monthly_from">{from_label}</button>
+                    <button type="button" class="m3-date-trigger" data-action="open-dp" data-target="monthly_to">{to_label}</button>
+                </div>
+            </div>
+        </div>
+
         <div class="m3-settings-group">
             <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
                 <div class="m3-item-title">表格标题（表头）</div>
@@ -2048,10 +2191,10 @@ fn render_monthly_export_page(app: &UiApp) -> String {
         <div class="m3-settings-group">
             <div class="m3-item-title" style="padding:12px 14px 4px;">列名设置（顶栏）</div>
             <div class="m3-grid-2" style="padding:0 12px 12px;">
-                <div class="m3-field"><label class="m3-label">日期列</label><input id="monthly-col-date" type="text" class="m3-input" value="{col_date}" /></div>
-                <div class="m3-field"><label class="m3-label">客户列</label><input id="monthly-col-customer" type="text" class="m3-input" value="{col_customer}" /></div>
-                <div class="m3-field"><label class="m3-label">项目列</label><input id="monthly-col-content" type="text" class="m3-input" value="{col_content}" /></div>
-                <div class="m3-field"><label class="m3-label">金额列</label><input id="monthly-col-amount" type="text" class="m3-input" value="{col_amount}" /></div>
+                <div class="m3-field"><label class="m3-label">房间列</label><input id="monthly-col-room" type="text" class="m3-input" value="{col_room}" /></div>
+                <div class="m3-field"><label class="m3-label">时间列</label><input id="monthly-col-date" type="text" class="m3-input" value="{col_date}" /></div>
+                <div class="m3-field"><label class="m3-label">内容列</label><input id="monthly-col-content" type="text" class="m3-input" value="{col_content}" /></div>
+                <div class="m3-field"><label class="m3-label">单价列</label><input id="monthly-col-amount" type="text" class="m3-input" value="{col_amount}" /></div>
                 <div class="m3-field"><label class="m3-label">备注列</label><input id="monthly-col-note" type="text" class="m3-input" value="{col_note}" /></div>
             </div>
         </div>
@@ -2077,17 +2220,37 @@ fn render_monthly_export_page(app: &UiApp) -> String {
                     <span class="m3-switch-track"></span>
                 </label>
             </div>
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">备注栏留空</div>
+                    <div class="m3-item-sub">导出的备注列清空</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-monthly-blank-notes" {chk_blank} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">内容可编辑</div>
+                    <div class="m3-item-sub">预览表格单元格可直接修改</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-monthly-editable" {chk_edit} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
         </div>
 
         <div class="m3-preview-card">
             <h3 class="m3-preview-title" id="monthly-preview-title">{header}</h3>
             <div class="m3-table-wrap">
-                <table class="m3-preview-table">
-                    <thead><tr><th id="m-col-date">{col_date}</th><th id="m-col-customer">{col_customer}</th><th id="m-col-content">{col_content}</th><th id="m-col-amount">{col_amount}</th><th id="m-col-note">{col_note}</th></tr></thead>
+                <table class="m3-preview-table m3-editable">
+                    <thead><tr><th id="m-col-room">{col_room}</th><th id="m-col-date">{col_date}</th><th id="m-col-content">{col_content}</th><th id="m-col-amount">{col_amount}</th><th id="m-col-note">{col_note}</th></tr></thead>
                     <tbody>{body_rows}{total_row}</tbody>
                 </table>
             </div>
-            <div class="m3-preview-hint">共 {cnt} 条记录 · 按维修月份分组</div>
+            <div class="m3-preview-hint">共 {cnt} 条记录 · 按月份分组</div>
         </div>
 
         <div class="m3-grid-2" style="margin-top:12px;">
@@ -2095,18 +2258,23 @@ fn render_monthly_export_page(app: &UiApp) -> String {
             <button type="button" class="m3-btn-filled" data-action="share-monthly-xlsx">{share_ico} 导出并分享</button>
         </div>
         "#,
+        cust_opts = cust_opts,
+        from_label = esc(&from_label),
+        to_label = esc(&to_label),
         header = esc(header),
         filename = esc(filename),
+        col_room = esc(col_room),
         col_date = esc(col_date),
-        col_customer = esc(col_customer),
         col_content = esc(col_content),
         col_amount = esc(col_amount),
         col_note = esc(col_note),
         chk_subtotal = if s.monthly_show_subtotal { "checked" } else { "" },
         chk_total = if s.monthly_show_total { "checked" } else { "" },
+        chk_blank = if s.monthly_blank_notes { "checked" } else { "" },
+        chk_edit = if s.monthly_editable { "checked" } else { "" },
         body_rows = body_rows,
         total_row = total_row,
-        cnt = active.len(),
+        cnt = app.monthly_edit_rows.len(),
         dl = icon("download"),
         share_ico = icon("share"),
     )
@@ -2126,33 +2294,50 @@ fn render_quote_page(app: &UiApp) -> String {
     let s = &app.settings;
     let header = &s.quote_header;
     let filename = &s.quote_filename;
-    let col_item = &s.quote_col_item;
-    let col_price = &s.quote_col_price;
-    let col_note = &s.quote_col_note;
-    let items = &s.quote_items;
+    let columns = &s.quote_columns;
+    let rows = &s.quote_rows;
 
-    let mut rows_html = String::new();
-    for (idx, it) in items.iter().enumerate() {
-        rows_html.push_str(&format!(
-            r#"<tr>
-                <td><input id="quote-item-{idx}" class="m3-input m3-table-input" value="{item}" placeholder="项目名称" /></td>
-                <td><input id="quote-price-{idx}" class="m3-input m3-table-input num" value="{price}" placeholder="0.00" /></td>
-                <td><input id="quote-notes-{idx}" class="m3-input m3-table-input" value="{notes}" placeholder="备注" /></td>
-                <td class="cell-act"><button type="button" class="m3-icon-btn" data-action="del-quote-row" data-idx="{idx}" title="删除此行">{del}</button></td>
-            </tr>"#,
-            idx = idx,
-            item = esc(&it.item),
-            price = esc(&it.price_text),
-            notes = esc(&it.notes),
-            del = icon("close"),
+    let mut thead = String::new();
+    for (c, col) in columns.iter().enumerate() {
+        let del_btn = if columns.len() > 1 {
+            format!(
+                r#"<button type="button" class="m3-icon-btn" data-action="del-quote-col" data-col="{c}" title="删除此列">{x}</button>"#,
+                c = c,
+                x = icon("close")
+            )
+        } else {
+            String::new()
+        };
+        thead.push_str(&format!(
+            r#"<th><div style="display:flex;align-items:center;gap:4px;"><input id="quote-colname-{c}" class="m3-input m3-table-input" value="{col}" placeholder="列名" />{del_btn}</div></th>"#,
+            c = c,
+            col = esc(col),
+            del_btn = del_btn,
         ));
     }
+    thead.push_str(&format!(
+        r#"<th class="cell-act"><button type="button" class="m3-icon-btn" data-action="add-quote-col" title="添加列">{add}</button></th>"#,
+        add = icon("add")
+    ));
 
-    let mut total = 0.0f64;
-    for it in items {
-        if let Some(v) = parse_price_plain(&it.price_text) {
-            total += v;
+    let mut tbody = String::new();
+    for (r, row) in rows.iter().enumerate() {
+        tbody.push_str("<tr>");
+        for c in 0..columns.len() {
+            let val = row.get(c).cloned().unwrap_or_default();
+            tbody.push_str(&format!(
+                r#"<td><input id="quote-cell-{r}-{c}" class="m3-input m3-table-input" value="{val}" /></td>"#,
+                r = r,
+                c = c,
+                val = esc(&val),
+            ));
         }
+        tbody.push_str(&format!(
+            r#"<td class="cell-act"><button type="button" class="m3-icon-btn" data-action="del-quote-row" data-idx="{r}" title="删除此行">{del}</button></td>"#,
+            r = r,
+            del = icon("close")
+        ));
+        tbody.push_str("</tr>");
     }
 
     format!(
@@ -2168,22 +2353,13 @@ fn render_quote_page(app: &UiApp) -> String {
             </div>
         </div>
 
-        <div class="m3-settings-group">
-            <div class="m3-item-title" style="padding:12px 14px 4px;">列名设置（顶栏）</div>
-            <div class="m3-grid-2" style="padding:0 12px 12px;">
-                <div class="m3-field"><label class="m3-label">项目列</label><input id="quote-col-item" type="text" class="m3-input" value="{col_item}" /></div>
-                <div class="m3-field"><label class="m3-label">价格列</label><input id="quote-col-price" type="text" class="m3-input" value="{col_price}" /></div>
-                <div class="m3-field"><label class="m3-label">备注列</label><input id="quote-col-note" type="text" class="m3-input" value="{col_note}" /></div>
-            </div>
-        </div>
-
         <div class="m3-preview-card">
             <h3 class="m3-preview-title" id="quote-preview-title">{header}</h3>
+            <div class="m3-preview-hint">顶栏列名与每格内容均可直接编辑，右上角 + / × 增删行列</div>
             <div class="m3-table-wrap">
                 <table class="m3-preview-table m3-editable">
-                    <thead><tr><th id="q-col-item">{col_item}</th><th id="q-col-price">{col_price}</th><th id="q-col-note">{col_note}</th><th></th></tr></thead>
-                    <tbody>{rows_html}</tbody>
-                    <tfoot><tr class="total"><td>合计</td><td class="num" id="quote-total-cell">{total}</td><td></td><td></td></tr></tfoot>
+                    <thead><tr>{thead}</tr></thead>
+                    <tbody>{tbody}</tbody>
                 </table>
             </div>
             <button type="button" class="m3-btn-tonal" style="margin-top:10px;" data-action="add-quote-row">{add} 添加一行</button>
@@ -2196,11 +2372,8 @@ fn render_quote_page(app: &UiApp) -> String {
         "#,
         header = esc(header),
         filename = esc(filename),
-        col_item = esc(col_item),
-        col_price = esc(col_price),
-        col_note = esc(col_note),
-        rows_html = rows_html,
-        total = format_plain_num(total),
+        thead = thead,
+        tbody = tbody,
         add = icon("add"),
         dl = icon("download"),
         share_ico = icon("share"),
