@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
@@ -128,8 +129,21 @@ class FixLogNativeBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun saveToDownloads(filename: String, mimeType: String, content: String): String {
+        return writeToDownloads(filename, mimeType, content.toByteArray(Charsets.UTF_8))
+    }
+
+    @JavascriptInterface
+    fun saveToDownloadsBase64(filename: String, mimeType: String, base64: String): String {
         return try {
-            val bytes = content.toByteArray(Charsets.UTF_8)
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            writeToDownloads(filename, mimeType, bytes)
+        } catch (e: Exception) {
+            "ERR:${e.message ?: "解码文件内容失败"}"
+        }
+    }
+
+    private fun writeToDownloads(filename: String, mimeType: String, bytes: ByteArray): String {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = activity.contentResolver
                 val values = ContentValues().apply {

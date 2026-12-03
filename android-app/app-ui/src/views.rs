@@ -18,7 +18,6 @@ pub enum RootTab {
     Records,
     Stats,
     Customers,
-    Settings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +26,13 @@ pub enum SubPage {
     RecordEditor,
     CustomerDetail(String),
     CustomerEditor,
+    SettingsRoot,
     SettingsWebDav,
     SettingsPresets,
     SettingsData,
     RecycleBin,
+    ExportMonthly,
+    QuoteTable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +281,13 @@ pub fn render_app_shell(
                 };
                 ("回收站", right, render_recycle_bin_page(app))
             }
+            SubPage::SettingsRoot => ("设置", String::new(), render_settings_root(app)),
+            SubPage::ExportMonthly => (
+                "月度结算表",
+                String::new(),
+                render_monthly_export_page(app),
+            ),
+            SubPage::QuoteTable => ("报价表", String::new(), render_quote_page(app)),
         };
 
         return format!(
@@ -322,9 +331,10 @@ pub fn render_app_shell(
         RootTab::Records => (
             "维修记录",
             format!(
-                r#"{sync}<button type="button" class="m3-icon-btn" data-action="export-csv" title="导出CSV">{dl}</button>"#,
+                r#"{sync}<button type="button" class="m3-icon-btn" data-action="export-csv" title="导出CSV">{dl}</button><button type="button" class="m3-icon-btn" data-action="open-settings" title="设置">{settings_ico}</button>"#,
                 sync = sync_icon_btn,
-                dl = icon("download")
+                dl = icon("download"),
+                settings_ico = icon("nav_settings")
             ),
             render_records_root(app, today_ymd, month_start_ymd, current_ym),
             format!(
@@ -346,12 +356,6 @@ pub fn render_app_shell(
                 r#"<button type="button" class="m3-fab" data-action="open-new-customer">{add}<span>新建客户</span></button>"#,
                 add = icon("add")
             ),
-        ),
-        RootTab::Settings => (
-            "设置",
-            sync_icon_btn,
-            render_settings_root(app),
-            String::new(),
         ),
     };
 
@@ -385,7 +389,7 @@ pub fn render_app_shell(
         {fab_html}
 
         <nav class="m3-nav-bar">
-            {n1}{n2}{n3}{n4}
+            {n1}{n2}{n3}
         </nav>
 
         {dp_html}
@@ -403,13 +407,6 @@ pub fn render_app_shell(
             "nav_customers",
             "nav_customers_fill",
             "customers"
-        ),
-        n4 = nav_item(
-            RootTab::Settings,
-            "设置",
-            "nav_settings",
-            "nav_settings_fill",
-            "settings"
         ),
         dp_html = dp_html,
         dialog_html = dialog_html,
@@ -1744,6 +1741,26 @@ fn render_settings_root(app: &UiApp) -> String {
 
     format!(
         r#"
+        <div class="m3-group-header">表格导出（Excel）</div>
+        <div class="m3-settings-group">
+            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="monthly">
+                <div class="m3-item-ico">{ico_table}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">月度结算表</div>
+                    <div class="m3-item-sub">按月汇总 · 可自定义表头</div>
+                </div>
+                {ico_next}
+            </button>
+            <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="quote">
+                <div class="m3-item-ico">{ico_receipt}</div>
+                <div class="m3-item-main">
+                    <div class="m3-item-title">报价表</div>
+                    <div class="m3-item-sub">产品/维修项目 · 价格 · 备注</div>
+                </div>
+                {ico_next}
+            </button>
+        </div>
+
         <div class="m3-group-header">同步与备份</div>
         <div class="m3-settings-group">
             <button type="button" class="m3-list-item interactive" data-action="open-subpage" data-page="webdav">
@@ -1781,6 +1798,16 @@ fn render_settings_root(app: &UiApp) -> String {
                 </div>
                 <label class="m3-switch">
                     <input type="checkbox" data-action="toggle-trash-enabled" {chk_trash} />
+                    <span class="m3-switch-track"></span>
+                </label>
+            </div>
+            <div class="m3-list-item">
+                <div class="m3-item-main">
+                    <div class="m3-item-title">删除二次确认</div>
+                    <div class="m3-item-sub">删除时需输入「确认删除」</div>
+                </div>
+                <label class="m3-switch">
+                    <input type="checkbox" data-action="toggle-confirm-delete" {chk_del_confirm} />
                     <span class="m3-switch-track"></span>
                 </label>
             </div>
@@ -1879,6 +1906,8 @@ fn render_settings_root(app: &UiApp) -> String {
             </div>
         </div>
         "#,
+        ico_table = icon("download"),
+        ico_receipt = icon("storage"),
         ico_cloud = icon("cloud"),
         wd_sub = esc(&wd_sub),
         ico_del = icon("delete"),
@@ -1886,6 +1915,7 @@ fn render_settings_root(app: &UiApp) -> String {
         ico_next = icon("chevron_right"),
         ico_storage = icon("storage"),
         chk_trash = if s.trash_enabled { "checked" } else { "" },
+        chk_del_confirm = if s.confirm_delete_required { "checked" } else { "" },
         td15 = td_btn(15),
         td30 = td_btn(30),
         td60 = td_btn(60),
@@ -1911,6 +1941,176 @@ fn render_settings_root(app: &UiApp) -> String {
         rec_cnt = rec_cnt,
         cust_cnt = cust_cnt,
     )
+}
+
+fn render_monthly_export_page(app: &UiApp) -> String {
+    let header = &app.settings.monthly_settlement_header;
+
+    let mut active: Vec<&RepairRecord> = app.vault.records.iter().filter(|r| !r.is_deleted()).collect();
+    active.sort_by(|a, b| a.repair_date.cmp(&b.repair_date).then_with(|| a.id.cmp(&b.id)));
+
+    let mut months: Vec<String> = Vec::new();
+    for r in &active {
+        let m = if r.repair_date.len() >= 7 {
+            r.repair_date[..7].to_string()
+        } else {
+            "未分组".to_string()
+        };
+        if !months.contains(&m) {
+            months.push(m);
+        }
+    }
+
+    let mut body_rows = String::new();
+    let mut total_cents = 0i64;
+    for m in &months {
+        let mut m_cents = 0i64;
+        for r in active.iter().filter(|r| r.repair_date.starts_with(m)) {
+            m_cents += r.unit_price_cents;
+            let cust = if r.company_name.trim().is_empty() {
+                r.customer_name.clone()
+            } else if r.customer_name.trim().is_empty() {
+                r.company_name.clone()
+            } else {
+                format!("{} {}", r.company_name.trim(), r.customer_name.trim())
+            };
+            body_rows.push_str(&format!(
+                r#"<tr><td>{}</td><td>{}</td><td>{}</td><td class="num">{}</td><td>{}</td></tr>"#,
+                esc(&r.repair_date),
+                esc(&cust),
+                esc(&r.repair_content),
+                format_cents_yuan(r.unit_price_cents),
+                esc(&r.notes),
+            ));
+        }
+        let label = format_month_label_cn(m);
+        body_rows.push_str(&format!(
+            r#"<tr class="subtotal"><td colspan="3">{} 合计</td><td class="num">{}</td><td></td></tr>"#,
+            label,
+            format_cents_yuan(m_cents)
+        ));
+        total_cents += m_cents;
+    }
+    let total_row = if !active.is_empty() {
+        format!(
+            r#"<tr class="total"><td colspan="3">总计</td><td class="num">{}</td><td></td></tr>"#,
+            format_cents_yuan(total_cents)
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"
+        <div class="m3-settings-group">
+            <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="m3-item-title">表格标题（表头）</div>
+                <input id="monthly-header-input" type="text" class="m3-input" value="{header}" placeholder="维修月度结算表" />
+                <div class="m3-item-sub">编辑标题会实时更新下方预览</div>
+            </div>
+        </div>
+        <div class="m3-preview-card">
+            <h3 class="m3-preview-title" id="monthly-preview-title">{header}</h3>
+            <div class="m3-table-wrap">
+                <table class="m3-preview-table">
+                    <thead><tr><th>维修日期</th><th>客户</th><th>维修项目</th><th>金额(元)</th><th>备注</th></tr></thead>
+                    <tbody>{body_rows}{total_row}</tbody>
+                </table>
+            </div>
+            <div class="m3-preview-hint">共 {cnt} 条记录 · 按维修月份分组汇总</div>
+        </div>
+        <button type="button" class="m3-btn-filled" style="width:100%;margin-top:12px;" data-action="export-monthly-xlsx">{dl} 导出 Excel 表格</button>
+        "#,
+        header = esc(header),
+        body_rows = body_rows,
+        total_row = total_row,
+        cnt = active.len(),
+        dl = icon("download"),
+    )
+}
+
+fn format_month_label_cn(ym: &str) -> String {
+    if ym.len() >= 7 && ym.as_bytes()[4] == b'-' {
+        let y = &ym[0..4];
+        let m = &ym[5..7];
+        format!("{}年{}月", y, m.trim_start_matches('0'))
+    } else {
+        ym.to_string()
+    }
+}
+
+fn render_quote_page(app: &UiApp) -> String {
+    let header = &app.settings.quote_header;
+    let items = &app.settings.quote_items;
+
+    let mut rows_html = String::new();
+    for (idx, it) in items.iter().enumerate() {
+        rows_html.push_str(&format!(
+            r#"<tr>
+                <td><input id="quote-item-{idx}" class="m3-input m3-table-input" value="{item}" placeholder="项目名称" /></td>
+                <td><input id="quote-price-{idx}" class="m3-input m3-table-input num" value="{price}" placeholder="0.00" /></td>
+                <td><input id="quote-notes-{idx}" class="m3-input m3-table-input" value="{notes}" placeholder="备注" /></td>
+                <td class="cell-act"><button type="button" class="m3-icon-btn" data-action="del-quote-row" data-idx="{idx}" title="删除此行">{del}</button></td>
+            </tr>"#,
+            idx = idx,
+            item = esc(&it.item),
+            price = esc(&it.price_text),
+            notes = esc(&it.notes),
+            del = icon("close"),
+        ));
+    }
+
+    let mut total = 0.0f64;
+    for it in items {
+        if let Some(v) = parse_price_plain(&it.price_text) {
+            total += v;
+        }
+    }
+
+    format!(
+        r#"
+        <div class="m3-settings-group">
+            <div class="m3-list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="m3-item-title">表格标题（表头）</div>
+                <input id="quote-header-input" type="text" class="m3-input" value="{header}" placeholder="维修报价表" />
+                <div class="m3-item-sub">编辑标题实时更新下方预览</div>
+            </div>
+        </div>
+        <div class="m3-preview-card">
+            <h3 class="m3-preview-title" id="quote-preview-title">{header}</h3>
+            <div class="m3-table-wrap">
+                <table class="m3-preview-table m3-editable">
+                    <thead><tr><th>产品名称 / 维修项目</th><th>价格</th><th>备注</th><th></th></tr></thead>
+                    <tbody>{rows_html}</tbody>
+                    <tfoot><tr class="total"><td>合计</td><td class="num" id="quote-total-cell">{total}</td><td></td><td></td></tr></tfoot>
+                </table>
+            </div>
+            <button type="button" class="m3-btn-tonal" style="margin-top:10px;" data-action="add-quote-row">{add} 添加一行</button>
+        </div>
+        <button type="button" class="m3-btn-filled" style="width:100%;margin-top:12px;" data-action="export-quote-xlsx">{dl} 导出 Excel 报价表</button>
+        "#,
+        header = esc(header),
+        rows_html = rows_html,
+        total = format_plain_num(total),
+        add = icon("add"),
+        dl = icon("download"),
+    )
+}
+
+pub fn parse_price_plain(s: &str) -> Option<f64> {
+    let t = s.trim().trim_start_matches('¥').trim_start_matches('￥');
+    if t.is_empty() {
+        return None;
+    }
+    t.replace(',', "").parse::<f64>().ok()
+}
+
+pub fn format_plain_num(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{}", v)
+    }
 }
 
 fn render_settings_webdav_page(app: &UiApp) -> String {
@@ -2363,7 +2563,7 @@ fn render_confirm_dialog(app: &UiApp) -> String {
             } else {
                 "彻底删除客户？"
             },
-            "删除客户档案不会删除其关联的历史维修记录。",
+            "删除客户档案将同时删除其名下所有维修记录。",
             "confirm-delete-customer",
             format!(r#"data-cid="{}""#, esc(cid)),
             "m3-btn-filled danger sm",
@@ -2427,24 +2627,51 @@ fn render_confirm_dialog(app: &UiApp) -> String {
         ),
     };
 
+    let require_input = app.settings.confirm_delete_required
+        && matches!(
+            dlg,
+            ConfirmDialog::DeleteRecord(_)
+                | ConfirmDialog::DeleteCustomer(_)
+                | ConfirmDialog::PermanentDeleteRecord(_)
+                | ConfirmDialog::PermanentDeleteCustomer(_)
+                | ConfirmDialog::EmptyTrash
+                | ConfirmDialog::ClearAllData
+        );
+
+    let input_html = if require_input {
+        r#"<input id="confirm-delete-input" type="text" class="m3-input" autocomplete="off" style="margin:8px 0 4px;" placeholder="输入「确认删除」" />"#.to_string()
+    } else {
+        String::new()
+    };
+    let confirm_btn_id = if require_input {
+        r#"id="confirm-delete-btn""#
+    } else {
+        ""
+    };
+    let confirm_disabled = if require_input { "disabled" } else { "" };
+
     format!(
         r#"
         <div class="m3-scrim" data-action="close-confirm">
             <div class="m3-alert-dialog" data-action="noop">
                 <h3 class="m3-alert-title">{title}</h3>
                 <p class="m3-alert-desc">{desc}</p>
+                {input_html}
                 <div class="m3-alert-actions">
                     <button type="button" class="m3-btn-text" data-action="close-confirm">取消</button>
-                    <button type="button" class="{btn_cls}" data-action="{confirm_act}" {data_attr}>{btn_txt}</button>
+                    <button type="button" class="{btn_cls}" data-action="{confirm_act}" {data_attr} {confirm_btn_id} {confirm_disabled}>{btn_txt}</button>
                 </div>
             </div>
         </div>
         "#,
         title = title,
         desc = desc,
+        input_html = input_html,
         btn_cls = btn_cls,
         confirm_act = confirm_act,
         data_attr = data_attr,
+        confirm_btn_id = confirm_btn_id,
+        confirm_disabled = confirm_disabled,
         btn_txt = btn_txt,
     )
 }

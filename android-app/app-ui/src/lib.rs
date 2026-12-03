@@ -16,11 +16,12 @@ use web_sys::{
 
 use repair_core::models::{
     default_content_presets, default_note_presets, format_backup_stamp_utc8, format_cents_compact,
-    AppSettings, ColorSeed, ContentPreset, CustomerType, PaymentStatus, RecordFilter,
+    AppSettings, ColorSeed, ContentPreset, CustomerType, PaymentStatus, QuoteItem, RecordFilter,
     RepairRecord, SyncVault, ThemeMode, UpsertCustomerInput, UpsertRecordInput, WebDavConfig,
 };
 use repair_core::query::query_records;
 use repair_core::sync::{export_records_csv, format_statement_text};
+use repair_core::xlsx::{build_monthly_settlement_xlsx, build_quote_xlsx};
 
 use crate::bridge::*;
 use crate::datepicker::{DatePickerState, DatePickerTarget};
@@ -29,6 +30,9 @@ use crate::views::*;
 fn doc() -> Document {
     web_sys::window().unwrap().document().unwrap()
 }
+
+const XLSX_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 fn today_ymd() -> String {
     let d = js_sys::Date::new_0();
@@ -616,6 +620,15 @@ pub fn start_app() {
                             save_settings_and_refresh(&st, next);
                             return;
                         }
+                        "toggle-confirm-delete" => {
+                            let mut next = st.borrow().settings.clone();
+                            next.confirm_delete_required = el
+                                .dyn_into::<HtmlInputElement>()
+                                .map(|i| i.checked())
+                                .unwrap_or(true);
+                            save_settings_and_refresh(&st, next);
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -677,7 +690,61 @@ pub fn start_app() {
                         }
                     }
                 }
-                _ => {}
+                "monthly-header-input" => {
+                    let v = input_val("monthly-header-input");
+                    app.settings.monthly_settlement_header = v.clone();
+                    if let Some(el) = doc().get_element_by_id("monthly-preview-title") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "quote-header-input" => {
+                    let v = input_val("quote-header-input");
+                    app.settings.quote_header = v.clone();
+                    if let Some(el) = doc().get_element_by_id("quote-preview-title") {
+                        el.set_inner_html(&esc(&v));
+                    }
+                }
+                "confirm-delete-input" => {
+                    let v = input_val("confirm-delete-input");
+                    if let Some(btn_el) = doc().get_element_by_id("confirm-delete-btn") {
+                        if v == "确认删除" {
+                            let _ = btn_el.remove_attribute("disabled");
+                        } else {
+                            let _ = btn_el.set_attribute("disabled", "true");
+                        }
+                    }
+                }
+                _ => {
+                    // 报价表动态行编辑（quote-item-{idx} / quote-price-{idx} / quote-notes-{idx}）
+                    if let Some(idx_str) = id.strip_prefix("quote-item-") {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            if idx < app.settings.quote_items.len() {
+                                app.settings.quote_items[idx].item = input_val(&id);
+                            }
+                        }
+                    } else if let Some(idx_str) = id.strip_prefix("quote-price-") {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            if idx < app.settings.quote_items.len() {
+                                app.settings.quote_items[idx].price_text = input_val(&id);
+                            }
+                            let total: f64 = app
+                                .settings
+                                .quote_items
+                                .iter()
+                                .filter_map(|it| parse_price_plain(&it.price_text))
+                                .sum();
+                            if let Some(el) = doc().get_element_by_id("quote-total-cell") {
+                                el.set_inner_html(&format_plain_num(total));
+                            }
+                        }
+                    } else if let Some(idx_str) = id.strip_prefix("quote-notes-") {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            if idx < app.settings.quote_items.len() {
+                                app.settings.quote_items[idx].notes = input_val(&id);
+                            }
+                        }
+                    }
+                }
             }
         });
         let _ = root.add_event_listener_with_callback("input", on_input.as_ref().unchecked_ref());
@@ -710,12 +777,15 @@ pub fn start_app() {
                     app.root_tab = match tab_name.as_str() {
                         "stats" => RootTab::Stats,
                         "customers" => RootTab::Customers,
-                        "settings" => RootTab::Settings,
                         _ => RootTab::Records,
                     };
                     drop(app);
                     render_full(&st);
                     scroll_window_top();
+                }
+
+                "open-settings" => {
+                    push_subpage(&st, SubPage::SettingsRoot);
                 }
 
                 // ===== 电话直接调起原生拨号盘（杜绝打开 tel:xxx/ 网页） =====
@@ -1500,6 +1570,82 @@ pub fn start_app() {
                     });
                 }
 
+                // ===== 表格导出（月度结算 / 报价表） =====
+                "export-monthly-xlsx" => {
+                    {
+                        let mut app = st.borrow_mut();
+                        app.settings.monthly_settlement_header =
+                            input_val("monthly-header-input").trim().to_string();
+                    }
+                    let (bytes, fname) = {
+                        let app = st.borrow();
+                        let header = app.settings.monthly_settlement_header.clone();
+                        let shop = app.settings.shop_name.clone();
+                        let bytes =
+                            build_monthly_settlement_xlsx(&header, &shop, &app.vault.records);
+                        (bytes, format!("月度结算表_{}.xlsx", today_ymd()))
+                    };
+                    match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
+                        Ok(msg) => show_toast(&msg, false),
+                        Err(e) => show_toast(&e, true),
+                    }
+                    let settings = st.borrow().settings.clone();
+                    spawn_local(async move {
+                        let _ = api_save_settings(&settings).await;
+                    });
+                }
+                "export-quote-xlsx" => {
+                    {
+                        let mut app = st.borrow_mut();
+                        app.settings.quote_header =
+                            input_val("quote-header-input").trim().to_string();
+                    }
+                    let (bytes, fname) = {
+                        let app = st.borrow();
+                        let header = app.settings.quote_header.clone();
+                        let shop = app.settings.shop_name.clone();
+                        let bytes = build_quote_xlsx(&header, &shop, &app.settings.quote_items);
+                        (bytes, format!("维修报价表_{}.xlsx", today_ymd()))
+                    };
+                    match platform_save_export_bytes(&fname, XLSX_MIME, &bytes) {
+                        Ok(msg) => show_toast(&msg, false),
+                        Err(e) => show_toast(&e, true),
+                    }
+                    let settings = st.borrow().settings.clone();
+                    spawn_local(async move {
+                        let _ = api_save_settings(&settings).await;
+                    });
+                }
+                "add-quote-row" => {
+                    let settings = {
+                        let mut app = st.borrow_mut();
+                        app.settings.quote_items.push(QuoteItem::default());
+                        app.settings.clone()
+                    };
+                    render_full(&st);
+                    spawn_local(async move {
+                        let _ = api_save_settings(&settings).await;
+                    });
+                }
+                "del-quote-row" => {
+                    if let Some(idx) = btn
+                        .get_attribute("data-idx")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        let settings = {
+                            let mut app = st.borrow_mut();
+                            if idx < app.settings.quote_items.len() {
+                                app.settings.quote_items.remove(idx);
+                            }
+                            app.settings.clone()
+                        };
+                        render_full(&st);
+                        spawn_local(async move {
+                            let _ = api_save_settings(&settings).await;
+                        });
+                    }
+                }
+
                 // ===== 设置页与二级设置子页面 =====
                 "open-subpage" => {
                     let p = btn.get_attribute("data-page").unwrap_or_default();
@@ -1511,6 +1657,8 @@ pub fn start_app() {
                         "presets" => push_subpage(&st, SubPage::SettingsPresets),
                         "data" => push_subpage(&st, SubPage::SettingsData),
                         "trash" => push_subpage(&st, SubPage::RecycleBin),
+                        "monthly" => push_subpage(&st, SubPage::ExportMonthly),
+                        "quote" => push_subpage(&st, SubPage::QuoteTable),
                         _ => {}
                     }
                 }

@@ -152,6 +152,25 @@ impl ContentPreset {
     }
 }
 
+/// 报价表条目（产品/维修项目、价格、备注）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct QuoteItem {
+    #[serde(default)]
+    pub item: String,
+    #[serde(default)]
+    pub price_text: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_monthly_header() -> String {
+    "维修月度结算表".to_string()
+}
+
+fn default_quote_header() -> String {
+    "维修报价表".to_string()
+}
+
 pub fn format_cents_compact(cents: i64) -> String {
     let abs = cents.abs();
     let sign = if cents < 0 { "-" } else { "" };
@@ -224,6 +243,18 @@ pub struct AppSettings {
     /// 对账单抬头署名（选填）
     #[serde(default)]
     pub shop_name: String,
+    /// 月度结算表导出标题（可自定义表头）
+    #[serde(default = "default_monthly_header")]
+    pub monthly_settlement_header: String,
+    /// 报价表导出标题（可自定义表头）
+    #[serde(default = "default_quote_header")]
+    pub quote_header: String,
+    /// 报价表条目列表
+    #[serde(default)]
+    pub quote_items: Vec<QuoteItem>,
+    /// 删除时要求输入「确认删除」二次确认（默认开启）
+    #[serde(default = "default_true")]
+    pub confirm_delete_required: bool,
 }
 
 fn default_company_type() -> CustomerType {
@@ -244,6 +275,10 @@ impl Default for AppSettings {
             content_presets: default_content_presets(),
             note_presets: default_note_presets(),
             shop_name: String::new(),
+            monthly_settlement_header: default_monthly_header(),
+            quote_header: default_quote_header(),
+            quote_items: Vec::new(),
+            confirm_delete_required: true,
         }
     }
 }

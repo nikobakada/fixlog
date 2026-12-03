@@ -367,7 +367,6 @@ button {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    animation: m3-page-in 0.16s ease-out;
 }
 
 .m3-main.subpage-body {
@@ -1606,4 +1605,112 @@ button {
 .m3-snackbar.error {
     background: var(--md-error);
     color: var(--md-on-error);
+}
+
+/* ===== 表格预览（月度结算表 / 报价表） ===== */
+.m3-preview-card {
+    background: var(--md-surface-container-lowest);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 16px;
+    padding: 14px;
+    margin-top: 4px;
+}
+
+.m3-preview-title {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--md-on-surface);
+    text-align: center;
+    margin: 4px 0 12px;
+}
+
+.m3-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 10px;
+}
+
+.m3-preview-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    color: var(--md-on-surface);
+    min-width: 480px;
+}
+
+.m3-preview-table th,
+.m3-preview-table td {
+    padding: 8px 9px;
+    border-bottom: 1px solid var(--md-outline-variant);
+    text-align: left;
+    vertical-align: middle;
+    word-break: break-word;
+}
+
+.m3-preview-table thead th {
+    background: var(--md-surface-container);
+    color: var(--md-on-surface-variant);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.m3-preview-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.m3-preview-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.m3-preview-table tr.subtotal td {
+    background: var(--md-surface-container-low);
+    color: var(--md-on-surface);
+    font-weight: 600;
+}
+
+.m3-preview-table tr.total td {
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+    font-weight: 700;
+}
+
+.m3-preview-table tfoot td {
+    border-top: 2px solid var(--md-outline);
+}
+
+.m3-preview-hint {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--md-on-surface-variant);
+    text-align: center;
+}
+
+.m3-table-input {
+    width: 100%;
+    height: 36px;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 8px;
+    padding: 0 8px;
+    font-size: 13px;
+    background: var(--md-surface-container-lowest);
+    color: var(--md-on-surface);
+    outline: none;
+    transition: border-color 0.15s;
+}
+
+.m3-table-input:focus {
+    border-color: var(--md-primary);
+}
+
+.m3-preview-table .cell-act {
+    width: 40px;
+    text-align: center;
+}
+
+.m3-preview-table .cell-act .m3-icon-btn {
+    width: 30px;
+    height: 30px;
+    color: var(--md-error);
 }

@@ -413,6 +413,14 @@ impl LocalStore {
         found.deleted_at = Some(ts);
         found.purged = !trash_on;
         found.updated_at = ts;
+        // 级联删除该客户名下的所有未删除维修记录，避免「客户删了但维修内容还在」的残留
+        for rec in guard.vault.records.iter_mut() {
+            if rec.customer_id == customer_id && !rec.is_deleted() {
+                rec.deleted_at = Some(ts);
+                rec.purged = !trash_on;
+                rec.updated_at = ts;
+            }
+        }
         guard.vault.updated_at = ts;
         let snapshot = guard.vault.clone();
         drop(guard);
@@ -432,6 +440,14 @@ impl LocalStore {
         found.purged = false;
         found.updated_at = ts;
         let restored = found.clone();
+        // 级联恢复该客户名下仍在回收站中的维修记录
+        for rec in guard.vault.records.iter_mut() {
+            if rec.customer_id == customer_id && rec.is_in_trash() {
+                rec.deleted_at = None;
+                rec.purged = false;
+                rec.updated_at = ts;
+            }
+        }
         guard.vault.updated_at = ts;
         let snapshot = guard.vault.clone();
         drop(guard);
@@ -450,6 +466,13 @@ impl LocalStore {
             .ok_or_else(|| "回收站中未找到该客户".to_string())?;
         found.purged = true;
         found.updated_at = ts;
+        // 级联彻底删除该客户名下的所有维修记录
+        for rec in guard.vault.records.iter_mut() {
+            if rec.customer_id == customer_id && !rec.purged {
+                rec.purged = true;
+                rec.updated_at = ts;
+            }
+        }
         guard.vault.updated_at = ts;
         let snapshot = guard.vault.clone();
         drop(guard);

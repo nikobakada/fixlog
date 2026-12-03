@@ -1,6 +1,7 @@
 pub mod models;
 pub mod query;
 pub mod sync;
+pub mod xlsx;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod storage;

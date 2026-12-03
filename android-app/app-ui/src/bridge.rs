@@ -190,6 +190,83 @@ pub fn platform_save_export_file(
     Ok(format!("已导出文件：{}", filename))
 }
 
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 跨端导出二进制文件（真正的 `.xlsx`）：安卓端 base64 交给原生写入 Download，网页端用 Uint8Array + Blob 下载
+pub fn platform_save_export_bytes(
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    if let Some(bridge) = get_native_bridge() {
+        if let Ok(func_val) =
+            js_sys::Reflect::get(&bridge, &JsValue::from_str("saveToDownloadsBase64"))
+        {
+            if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+                let b64 = base64_encode(bytes);
+                if let Ok(res) = func.call3(
+                    &bridge,
+                    &JsValue::from_str(filename),
+                    &JsValue::from_str(mime_type),
+                    &JsValue::from_str(&b64),
+                ) {
+                    if let Some(s) = res.as_string() {
+                        if let Some(path) = s.strip_prefix("OK:") {
+                            return Ok(format!("已保存至手机目录：{}", path));
+                        } else if let Some(err) = s.strip_prefix("ERR:") {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let u8arr = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
+    u8arr.copy_from(bytes);
+    let parts = js_sys::Array::new();
+    parts.push(&u8arr);
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type(mime_type);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &bag)
+        .map_err(|_| "创建导出文件失败".to_string())?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "生成下载链接失败".to_string())?;
+    if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+        if let Ok(a) = d.create_element("a") {
+            let _ = a.set_attribute("href", &url);
+            let _ = a.set_attribute("download", filename);
+            if let Some(html_a) = a.dyn_ref::<HtmlElement>() {
+                html_a.click();
+            }
+        }
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(format!("已导出文件：{}", filename))
+}
+
 async fn tauri_invoke<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
     let win = web_sys::window().ok_or_else(|| "找不到全局 Window".to_string())?;
     let tauri = js_sys::Reflect::get(&win, &JsValue::from_str("__TAURI__"))
